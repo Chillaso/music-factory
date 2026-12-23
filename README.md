@@ -1,7 +1,8 @@
 # Music Factory
 
 Un estudio de música sencillo que manejas tú, una IA o los dos a la vez sobre la misma canción.
-Este repositorio es el motor: sonido, sampler, MIDI, API y MCP. La web irá en un proyecto aparte.
+Este repositorio es el motor: sonido, sampler, MIDI, API y MCP. La pantalla es
+[Music Factory Web](https://github.com/Chillaso/music-factory-web).
 
 ## Empezar
 
@@ -16,6 +17,9 @@ Arranca el estudio (la primera vez tarda porque compila todo):
 ```bash
 cargo run --release
 ```
+
+Eso arranca solo el motor. Para abrir también la pantalla, clona `music-factory-web` al lado de esta
+carpeta y ejecuta allí `npm start`: arranca los dos.
 
 Enchufa el Akai en cualquier momento: se conecta solo y toca la pista **Teclas**. Las canciones se
 guardan en `MusicFactory`, dentro de tu carpeta personal.
@@ -58,6 +62,6 @@ Si abres Claude Code dentro de esta carpeta no hace falta: ya lee `.mcp.json`. P
 
 - [Roadmap](docs/roadmap.md): qué viene ahora y qué aprenderás en cada fase
 - [Arquitectura](docs/arquitectura.md): cómo está hecho y por qué
-- [API](docs/api.md): lo que usará la web
+- [API](docs/api.md): lo que usa la web
 - [Guía para agentes](docs/guia-agentes.md): cómo debe trabajar una IA con tu música
 - [Referencia](docs/referencia.md): todos los comandos y herramientas, generada desde el código

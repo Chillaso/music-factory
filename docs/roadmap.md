@@ -18,14 +18,14 @@ las fechas: conviene hacer una canción corta con cada fase antes de pasar a la 
 
 ## Fase 1: verlo y tocarlo
 
-Es la siguiente porque sin pantalla cuesta aprender. Empieza Music Factory Web.
+En marcha, en [Music Factory Web](https://github.com/Chillaso/music-factory-web).
 
-- [ ] Web mínima: pistas, reproducir, parar, grabar, volumen y deshacer
-- [ ] Editor de notas (piano roll) que resalta las notas de la tonalidad
-- [ ] Pads en pantalla y arrastrar un audio para crear un sampler
-- [ ] Botón de ideas, con escuchar antes de aplicar
+- [x] Web mínima: pistas, reproducir, parar, grabar, volumen y deshacer
+- [x] Editor de notas (piano roll) que resalta las notas de la tonalidad
+- [x] Pads en pantalla y arrastrar un audio para crear un sampler
+- [x] Botón de ideas, con escuchar antes de aplicar
 - [ ] Perfil para tu Akai: mapa de pads, ruedas y mando, y «mueve un control para asignarlo»
-- [ ] Cuenta atrás antes de grabar y ajuste automático al ritmo
+- [ ] Cuenta atrás antes de grabar y ajuste automático al ritmo (ya se puede ajustar con un botón)
 
 **Aprendes:** ritmo, escalas y a tocar a tiempo.
 **Reto:** graba una melodía de ocho notas con el Akai sobre un bucle.
