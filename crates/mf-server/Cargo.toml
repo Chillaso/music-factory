@@ -1,0 +1,31 @@
+[package]
+name = "mf-server"
+description = "Servidor local de Music Factory: API HTTP, WebSocket y MCP."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "mf_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "music-factory"
+path = "src/main.rs"
+
+[dependencies]
+mf-core.workspace = true
+mf-audio.workspace = true
+anyhow.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+clap = { version = "4", features = ["derive"] }
+rmcp = { version = "3", features = ["server", "macros", "transport-streamable-http-server"] }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

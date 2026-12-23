@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/mf-core", "crates/mf-audio", "crates/mf-server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+
+[workspace.dependencies]
+mf-core = { path = "crates/mf-core" }
+mf-audio = { path = "crates/mf-audio" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "1"
+thiserror = "2"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
