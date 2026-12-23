@@ -19,6 +19,7 @@ mf-audio.workspace = true
 anyhow.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive"] }
+dirs = "6"
 rmcp = { version = "3", features = ["server", "macros", "transport-streamable-http-server"] }
 schemars.workspace = true
 serde.workspace = true

@@ -12,7 +12,8 @@ use mf_server::{Studio, router};
 struct Args {
     #[arg(long, default_value_t = 7777)]
     port: u16,
-    /// Carpeta de canciones [por defecto: MusicFactory en tu carpeta personal]
+    /// Carpeta de canciones. Manda sobre la elegida en la web [por defecto: la elegida o, si no,
+    /// MusicFactory en tu carpeta personal]
     #[arg(long)]
     projects: Option<PathBuf>,
     /// Bloque de audio en frames. Bajarlo quita retraso, pero hay auriculares USB que dejan de
@@ -33,7 +34,8 @@ struct Args {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    let projects = match args.projects {
+    let fixed = args.projects.is_some();
+    let home = match args.projects {
         Some(dir) => dir,
         None => std::env::home_dir()
             .context("indica --projects")?
@@ -46,8 +48,8 @@ async fn main() -> Result<()> {
     };
     let live = Live::start(options).context("no puedo abrir el audio (prueba con --no-audio)")?;
     println!("Audio: {} a {} Hz", live.output.device, live.output.rate);
-    let studio = Arc::new(Studio::open(projects.clone(), live)?);
-    println!("Canciones: {}", projects.display());
+    let studio = Arc::new(Studio::open(home, fixed, live)?);
+    println!("Canciones: {}", studio.songs_folder().display());
 
     // Solo escucha en este equipo: todavía no hay autenticación para abrirlo a la red.
     let address = ("127.0.0.1", args.port);

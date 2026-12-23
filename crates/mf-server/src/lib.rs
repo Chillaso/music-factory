@@ -3,7 +3,9 @@
 
 mod api;
 mod knobs;
+mod library;
 mod mcp;
+mod projects;
 mod studio;
 
 pub use api::router;

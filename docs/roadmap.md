@@ -27,6 +27,7 @@ En marcha, en [Music Factory Web](https://github.com/Chillaso/music-factory-web)
 - [x] Perfil para tu Akai: pads, ruedas, palanca y pedal, con su pantalla para repartirlos
 - [x] Elegir la salida de sonido y probarla
 - [x] Paneles que se pueden cambiar de tamaño
+- [x] Tus canciones: crear, abrir, cambiar el nombre, duplicar, eliminar con papelera y elegir la carpeta
 - [ ] «Mueve un control para asignarlo», y elegir la salida también en Windows
 - [ ] Cuenta atrás antes de grabar y ajuste automático al ritmo (ya se puede ajustar con un botón)
 

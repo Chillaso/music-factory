@@ -30,15 +30,23 @@ Los campos con `?` son opcionales.
 ## Herramientas MCP
 
 - **`create_sampler`**: Crea un sampler y su pista a partir de audios. Un tono se reparte afinado por el teclado, un ritmo se corta en pads y varios archivos forman un kit. Los pads empiezan en la nota 36.
+- **`delete_song`**: Mueve una canción a la papelera; se recupera con restore_song. Solo si la persona lo ha pedido y ha quedado claro cuál es. Si es la abierta, se abre otra.
+- **`duplicate_song`**: Copia una canción con sus samples, sin abrir la copia. Útil antes de un cambio grande.
 - **`edit_song`**: Edita la canción con una lista de comandos. Sirve para todo: notas, clips, pistas, mezcla, instrumentos, tempo, tonalidad y bucle.
 - **`export_song`**: Exporta la canción a WAV o MIDI y devuelve la ruta. En WAV, un peak mayor que 1 indica que satura y hay que bajar volúmenes.
 - **`get_history`**: Muestra quién ha cambiado qué en esta sesión.
 - **`get_song`**: Lee la canción abierta: pistas, clips, notas, instrumentos, revisión, transporte y teclados conectados. Llámala antes de editar.
-- **`list_songs`**: Lista las canciones guardadas, la más reciente primero.
-- **`open_song`**: Abre una canción guardada (slug) o crea una nueva (new_name) con batería, bajo y teclas.
+- **`list_folders`**: Mira las carpetas del ordenador de la persona para elegir dónde guardar las canciones, y crea una nueva si se indica create.
+- **`list_songs`**: Lista las canciones guardadas, la cambiada más recientemente primero, con su carpeta en el disco. También dice cuál está abierta (current), en qué carpeta se guardan (folder) y qué hay en la papelera (trash).
+- **`open_song`**: Abre una canción guardada (slug) o crea una nueva (new_name) con batería, bajo y teclas, o vacía (empty).
 - **`play_note`**: Pulsa o suelta una nota en directo para probar un sonido. No modifica la canción.
+- **`purge_song`**: Borra PARA SIEMPRE una canción de la papelera, con sus samples y exportaciones. No se puede deshacer. Di antes a la persona el nombre de la canción y espera a que confirme.
 - **`redo`**: Rehace el último cambio deshecho.
+- **`rename_song`**: Cambia el nombre de una canción, esté abierta o no. Su carpeta y su slug no cambian.
+- **`restore_song`**: Recupera una canción de la papelera, sin abrirla.
 - **`set_controller`**: Configura el controlador MIDI de la persona: qué mueve cada una de sus 8 ruedas y qué pista tocan los pads. Pregúntale antes de cambiarlo.
+- **`set_folder`**: Cambia la carpeta donde se guardan las canciones. Las que ya hay se quedan donde están; con copy_songs se copian también a la nueva. Pregunta antes a la persona.
+- **`show_folder`**: Abre en la pantalla de la persona la carpeta de una canción, con sus samples y exportaciones, o la de todas.
 - **`suggest_ideas`**: Propone ideas según la tonalidad y lo que ya hay, con una explicación y los comandos listos para edit_song. No cambia nada por sí sola.
 - **`transport`**: Controla la reproducción: play, stop, record, posición, metrónomo y qué pista toca el teclado MIDI. Suena por los altavoces de la persona.
 - **`undo`**: Deshace el último cambio, sea de la persona o de la IA.

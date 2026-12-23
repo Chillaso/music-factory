@@ -23,7 +23,7 @@ carpeta y ejecuta allí `npm start`: arranca los dos.
 
 Enchufa el Akai en cualquier momento: se conecta solo. Las teclas tocan la pista elegida; los pads, la
 batería o el último sampler de pads; y las ruedas, el volumen y otros ajustes que eliges en la web. Las canciones se
-guardan en `MusicFactory`, dentro de tu carpeta personal.
+guardan en `MusicFactory`, dentro de tu carpeta personal, y desde la web puedes elegir otra.
 
 ## Conectar una IA
 
@@ -53,7 +53,7 @@ Si abres Claude Code dentro de esta carpeta no hace falta: ya lee `.mcp.json`. P
 
 | Opción | Para qué |
 | --- | --- |
-| `--projects <carpeta>` | Guardar las canciones en otro sitio |
+| `--projects <carpeta>` | Usar esta carpeta de canciones en vez de la elegida en la web |
 | `--buffer 1024` | Quita cortes, con algo más de retraso al tocar. Lo normal es 512; por debajo, hay auriculares USB que se quedan mudos |
 | `--port 8000` | Usar otro puerto |
 | `--allow-origin <url>` | Permitir una web que no esté en localhost |

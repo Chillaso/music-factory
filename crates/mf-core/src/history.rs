@@ -42,6 +42,12 @@ impl Session {
         })
     }
 
+    /// Sigue la numeración de la canción que estaba abierta antes. Así, una edición pensada para
+    /// aquella se rechaza por conflicto en vez de aplicarse a esta.
+    pub fn follow(&mut self, previous: u64) {
+        self.revision += previous;
+    }
+
     pub fn project(&self) -> &Arc<Project> {
         &self.project
     }

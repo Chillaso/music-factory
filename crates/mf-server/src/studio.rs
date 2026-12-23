@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::knobs::{DEFAULT_KNOBS, KnobTarget, Knobs};
+use crate::library::{self, slugify, write_json};
 
 const SETTINGS_FILE: &str = "ajustes.json";
 
@@ -21,21 +22,32 @@ const SETTINGS_FILE: &str = "ajustes.json";
 /// La API y el MCP llaman a estos mismos métodos. Si algo se puede hacer desde uno, se puede
 /// hacer desde el otro.
 pub struct Studio {
-    projects: PathBuf,
-    live: Live,
-    inner: Mutex<Inner>,
+    /// Carpeta de arranque. Aquí viven los ajustes aunque las canciones se guarden en otra.
+    pub(crate) home: PathBuf,
+    /// `true` si la carpeta viene de `--projects`: manda sobre la elegida en la web al arrancar.
+    pub(crate) fixed: bool,
+    pub(crate) live: Live,
+    /// Una operación con carpetas cada vez. Se toma siempre antes que `inner`.
+    pub(crate) files: Mutex<()>,
+    pub(crate) inner: Mutex<Inner>,
     transport: Mutex<Transport>,
     /// Preferencias del equipo, iguales para todas las canciones.
-    settings: Mutex<Settings>,
-    events: broadcast::Sender<Event>,
+    pub(crate) settings: Mutex<Settings>,
+    pub(crate) events: broadcast::Sender<Event>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-struct Settings {
+pub(crate) struct Settings {
     knobs: [KnobTarget; KNOBS],
     /// Salida de sonido elegida. Sin ella se usa la del sistema.
     output: Option<ChosenOutput>,
+    /// Carpeta de canciones elegida. Sin ella se usa la de arranque.
+    pub(crate) folder: Option<PathBuf>,
+    /// Carpetas usadas antes, la última primero.
+    pub(crate) recent_folders: Vec<PathBuf>,
+    /// Canción abierta la última vez.
+    pub(crate) last_song: Option<String>,
 }
 
 /// El nombre se guarda para poder decir cuál falta cuando está desenchufada.
@@ -57,24 +69,57 @@ impl Default for Settings {
         Self {
             knobs: DEFAULT_KNOBS,
             output: None,
+            folder: None,
+            recent_folders: vec![],
+            last_song: None,
         }
     }
 }
 
-struct Inner {
-    slug: String,
-    session: Session,
+pub(crate) struct Inner {
+    /// Carpeta de canciones. Cambia a la vez que la canción abierta.
+    pub(crate) root: PathBuf,
+    pub(crate) slug: String,
+    pub(crate) session: Session,
     library: Library,
     live_track: Option<String>,
     /// Última pista de pads elegida. Puede haber dejado de servir: usa [`Inner::pads`].
     pad_track: Option<String>,
     knobs: Knobs,
-    metronome: bool,
+    pub(crate) metronome: bool,
     /// Pista en la que se está grabando.
-    recording: Option<String>,
+    pub(crate) recording: Option<String>,
 }
 
 impl Inner {
+    pub(crate) fn load(root: &Path, slug: &str) -> Result<Self> {
+        let folder = root.join(slug);
+        let project = library::load(&folder)?;
+        // El teclado empieza en la última pista, que en una canción nueva son las teclas.
+        let live_track = project.tracks.last().map(|t| t.id.clone());
+        Ok(Self {
+            root: root.into(),
+            slug: slug.into(),
+            session: Session::new(project)?,
+            library: Library::new(folder),
+            live_track,
+            pad_track: None,
+            knobs: Knobs::default(),
+            metronome: false,
+            recording: None,
+        })
+    }
+
+    pub(crate) fn folder(&self) -> PathBuf {
+        self.root.join(&self.slug)
+    }
+
+    pub(crate) fn program(&mut self, project: &Project, rate: u32) -> Result<Program> {
+        let pads = self.pads(project);
+        let live = self.live_track.as_deref();
+        Program::build(project, &mut self.library, rate, live, pads.as_deref())
+    }
+
     /// Pista que tocan los pads: la última elegida o, si no, la primera que tenga pads.
     fn pads(&self, project: &Project) -> Option<String> {
         let has_pads = |id: &str| {
@@ -105,6 +150,8 @@ pub enum Event {
         slug: String,
         revision: u64,
     },
+    /// Ha cambiado la lista de canciones, la papelera o la carpeta.
+    Library,
     Transport(Transport),
     /// Se ha tocado algo en el controlador. Sirve para iluminarlo en pantalla.
     Key {
@@ -139,6 +186,8 @@ pub struct Transport {
 #[derive(Debug, Serialize)]
 pub struct State {
     pub slug: String,
+    /// Carpeta de la canción en el disco. Todo lo que se aplica queda guardado ahí al momento.
+    pub folder: PathBuf,
     pub revision: u64,
     pub project: Arc<Project>,
     /// Pista que suena y se graba al tocar el teclado MIDI.
@@ -255,38 +304,37 @@ pub struct Exported {
 
 impl Studio {
     /// Abre la última canción usada o crea la primera.
-    pub fn open(projects: PathBuf, live: Live) -> Result<Self> {
-        std::fs::create_dir_all(&projects)
-            .with_context(|| format!("no puedo crear {}", projects.display()))?;
-        let slug = match list(&projects)?.into_iter().next() {
-            Some(slug) => slug,
-            None => create(&projects, "Mi primera canción")?,
-        };
-        let mut inner = load(&projects, slug)?;
+    ///
+    /// `home` es la carpeta de arranque. Con `fixed` también es la de canciones, se haya elegido la
+    /// que se haya elegido antes.
+    pub fn open(home: PathBuf, fixed: bool, live: Live) -> Result<Self> {
+        let home = std::path::absolute(home)?;
+        std::fs::create_dir_all(&home)
+            .with_context(|| format!("no puedo crear {}", home.display()))?;
+        let settings = read_settings(&home.join(SETTINGS_FILE));
+        let chosen = settings.folder.clone().filter(|_| !fixed);
+        // Si falta, puede ser un disco sin enchufar: no se crea, para no dar por perdido lo que hay.
+        let root = chosen.filter(|f| f.is_dir()).unwrap_or(home.clone());
+        let mut inner = crate::projects::first_song(&root, settings.last_song.as_deref())?;
         let project = inner.session.project().clone();
-        let pads = inner.pads(&project);
-        let program = build(
-            &mut inner.library,
-            &project,
-            live.output.rate,
-            inner.live_track.as_deref(),
-            pads.as_deref(),
-        )?;
-        let settings = read_settings(&projects.join(SETTINGS_FILE));
+        let program = inner.program(&project, live.output.rate)?;
         if live.audio
             && let Some(output) = settings.output.clone()
         {
             thread::spawn(move || restore_output(&output));
         }
         let studio = Self {
-            projects,
+            home,
+            fixed,
             live,
+            files: Mutex::default(),
             inner: Mutex::new(inner),
             transport: Mutex::default(),
             settings: Mutex::new(settings),
             events: broadcast::channel(256).0,
         };
         studio.send_program(program)?;
+        studio.remember_song(&studio.lock().slug);
         Ok(studio)
     }
 
@@ -389,6 +437,7 @@ impl Studio {
         let devices = self.live.midi_devices();
         State {
             slug: inner.slug.clone(),
+            folder: inner.folder(),
             revision: inner.session.revision(),
             project: inner.session.project().clone(),
             live_track_id: inner.live_track.clone(),
@@ -406,51 +455,6 @@ impl Studio {
         self.lock().session.log().to_vec()
     }
 
-    // --- Proyectos ---
-
-    pub fn list_projects(&self) -> Result<Vec<String>> {
-        list(&self.projects)
-    }
-
-    pub fn create_project(&self, name: &str) -> Result<String> {
-        let slug = create(&self.projects, name)?;
-        self.open_project(&slug)?;
-        Ok(slug)
-    }
-
-    pub fn open_project(&self, slug: &str) -> Result<()> {
-        if !list(&self.projects)?.iter().any(|s| s == slug) {
-            return Err(mf_core::Error::NotFound {
-                kind: "canción",
-                id: slug.into(),
-            }
-            .into());
-        }
-        let mut next = load(&self.projects, slug.into())?;
-        let program = {
-            let project = next.session.project().clone();
-            let pads = next.pads(&project);
-            build(
-                &mut next.library,
-                &project,
-                self.live.output.rate,
-                next.live_track.as_deref(),
-                pads.as_deref(),
-            )?
-        };
-        let mut inner = self.lock();
-        if inner.recording.is_some() {
-            bail!("para la grabación antes de cambiar de canción");
-        }
-        next.metronome = inner.metronome;
-        self.send(Message::Stop)?;
-        self.send_program(program)?;
-        self.send(Message::Seek(0.0))?;
-        *inner = next;
-        self.announce(&inner);
-        Ok(())
-    }
-
     // --- Edición ---
 
     pub fn apply(
@@ -463,7 +467,7 @@ impl Studio {
         self.apply_locked(&mut self.lock(), commands, author, message, base_revision)
     }
 
-    fn apply_locked(
+    pub(crate) fn apply_locked(
         &self,
         inner: &mut Inner,
         commands: Vec<Command>,
@@ -537,7 +541,9 @@ impl Studio {
         // Decodificar aquí evita guardar archivos que luego no sonarían.
         SampleData::decode(bytes.clone(), &extension)
             .with_context(|| format!("no puedo usar '{file_name}'"))?;
-        let folder = self.folder(&self.lock()).join("samples");
+        // Con el estudio retenido, la canción no puede irse a la papelera a mitad.
+        let inner = self.lock();
+        let folder = inner.folder().join("samples");
         std::fs::create_dir_all(&folder)?;
         for n in 1.. {
             let suffix = if n == 1 {
@@ -690,11 +696,11 @@ impl Studio {
         Ok(())
     }
 
-    fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
+    pub(crate) fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
         let mut settings = self.settings.lock().expect("ajustes");
         let mut next = settings.clone();
         change(&mut next);
-        write_json(&self.projects.join(SETTINGS_FILE), &next)?;
+        write_json(&self.home.join(SETTINGS_FILE), &next)?;
         *settings = next;
         Ok(())
     }
@@ -809,21 +815,22 @@ impl Studio {
     // --- Archivos ---
 
     pub fn export(&self, format: ExportFormat) -> Result<Exported> {
-        let (project, slug, folder, program) = {
+        let (project, folder, program) = {
             let mut inner = self.lock();
             let project = inner.session.project().clone();
             let program = match format {
                 ExportFormat::Wav => Some(self.build_program(&mut inner, &project)?),
                 ExportFormat::Midi => None,
             };
-            let folder = self.folder(&inner);
-            (project, inner.slug.clone(), folder, program)
+            (project, inner.folder(), program)
         };
+        // Con el nombre actual, que es el que la persona buscará en otro programa.
+        let name = library::folder_name(&project.name);
         std::fs::create_dir_all(folder.join("exports"))?;
         // Nunca se pisa una exportación anterior.
         let file = |extension: &str| {
             (1..)
-                .map(|n| format!("exports/{slug}-{n}.{extension}"))
+                .map(|n| format!("exports/{name}-{n}.{extension}"))
                 .find(|path| !folder.join(path).exists())
                 .expect("siempre queda un nombre libre")
         };
@@ -857,135 +864,40 @@ impl Studio {
         if !["samples", "exports"].contains(&folder) || !is_plain_name(name) {
             return Err(missing().into());
         }
-        let full = self.folder(&self.lock()).join(folder).join(name);
+        let full = self.lock().folder().join(folder).join(name);
         std::fs::read(full).map_err(|_| missing().into())
     }
 
     // --- Interno ---
 
-    fn lock(&self) -> MutexGuard<'_, Inner> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().expect("el estudio ha fallado antes")
     }
 
-    fn folder(&self, inner: &Inner) -> PathBuf {
-        self.projects.join(&inner.slug)
-    }
-
     fn build_program(&self, inner: &mut Inner, project: &Project) -> Result<Program> {
-        let live_track = inner.live_track.clone();
-        let pad_track = inner.pads(project);
-        build(
-            &mut inner.library,
-            project,
-            self.live.output.rate,
-            live_track.as_deref(),
-            pad_track.as_deref(),
-        )
+        inner.program(project, self.live.output.rate)
     }
 
     fn save(&self, inner: &Inner, project: &Project) -> Result<()> {
-        save(&self.folder(inner), project)
+        library::save(&inner.folder(), project)
     }
 
-    fn send(&self, message: Message) -> Result<()> {
+    pub(crate) fn send(&self, message: Message) -> Result<()> {
         let sent = self.live.shared.inbox.push(message);
         sent.map_err(|_| anyhow::anyhow!("el motor de audio no responde"))
     }
 
-    fn send_program(&self, program: Program) -> Result<()> {
+    pub(crate) fn send_program(&self, program: Program) -> Result<()> {
         self.send(Message::Program(Arc::new(program)))
     }
 
-    fn announce(&self, inner: &Inner) {
+    pub(crate) fn announce(&self, inner: &Inner) {
         let revision = inner.session.revision();
         let _ = self.events.send(Event::Changed {
             slug: inner.slug.clone(),
             revision,
         });
     }
-}
-
-fn build(
-    library: &mut Library,
-    project: &Project,
-    rate: u32,
-    live: Option<&str>,
-    pads: Option<&str>,
-) -> Result<Program> {
-    Program::build(project, library, rate, live, pads)
-}
-
-/// Canciones de la carpeta, la más reciente primero.
-fn list(projects: &Path) -> Result<Vec<String>> {
-    let mut found = vec![];
-    for entry in std::fs::read_dir(projects)? {
-        let entry = entry?;
-        if let Ok(meta) = entry.path().join("project.json").metadata() {
-            found.push((
-                meta.modified()?,
-                entry.file_name().to_string_lossy().into_owned(),
-            ));
-        }
-    }
-    found.sort_by(|a, b| b.cmp(a));
-    Ok(found.into_iter().map(|(_, slug)| slug).collect())
-}
-
-/// Crea una canción con los sonidos de partida.
-fn create(projects: &Path, name: &str) -> Result<String> {
-    let base = slugify(name);
-    if base.is_empty() {
-        bail!("el nombre necesita alguna letra o número");
-    }
-    let mut slug = base.clone();
-    for n in 2.. {
-        // `create_dir` falla si ya existe, así que nunca se pisa otra canción.
-        match std::fs::create_dir(projects.join(&slug)) {
-            Ok(()) => break,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => slug = format!("{base}-{n}"),
-            Err(e) => return Err(e.into()),
-        }
-    }
-    let folder = projects.join(&slug);
-    let session = Session::new(Project::new(name))?;
-    let (project, _) = session.prepare(mf_audio::starter_kit(&folder)?, None)?;
-    save(&folder, &project)?;
-    Ok(slug)
-}
-
-fn load(projects: &Path, slug: String) -> Result<Inner> {
-    let folder = projects.join(&slug);
-    let path = folder.join("project.json");
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("no puedo leer {}", path.display()))?;
-    let project: Project =
-        serde_json::from_str(&text).with_context(|| format!("{} está dañado", path.display()))?;
-    // El teclado empieza en la última pista, que en una canción nueva son las teclas.
-    let live_track = project.tracks.last().map(|t| t.id.clone());
-    let session = Session::new(project)?;
-    let library = Library::new(folder);
-    Ok(Inner {
-        slug,
-        session,
-        library,
-        live_track,
-        pad_track: None,
-        knobs: Knobs::default(),
-        metronome: false,
-        recording: None,
-    })
-}
-
-fn save(folder: &Path, project: &Project) -> Result<()> {
-    write_json(&folder.join("project.json"), project)
-}
-
-/// Escribe en un archivo aparte y lo renombra: un corte de luz no lo deja a medias.
-fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, serde_json::to_string_pretty(value)?)
-        .and_then(|()| std::fs::rename(&temporary, path))
-        .with_context(|| format!("no puedo guardar {}", path.display()))
 }
 
 /// Vuelve a la salida elegida. El sistema tarda un poco en dar de alta el sonido del motor.
@@ -1012,24 +924,6 @@ fn read_settings(path: &Path) -> Settings {
         eprintln!("{} no se entiende y se ignora: {e}", path.display());
         Settings::default()
     })
-}
-
-fn slugify(name: &str) -> String {
-    let lower = name.to_lowercase();
-    let plain = lower.chars().map(|c| match c {
-        'á' | 'à' => 'a',
-        'é' | 'è' => 'e',
-        'í' => 'i',
-        'ó' | 'ò' => 'o',
-        'ú' | 'ü' => 'u',
-        'ñ' => 'n',
-        'ç' => 'c',
-        c if c.is_ascii_alphanumeric() => c,
-        _ => '-',
-    });
-    let joined: String = plain.collect();
-    let parts: Vec<&str> = joined.split('-').filter(|p| !p.is_empty()).collect();
-    parts.join("-").chars().take(60).collect()
 }
 
 fn is_plain_name(name: &str) -> bool {
@@ -1120,12 +1014,5 @@ mod tests {
         let take = [event(3.5, 60, 90), event(0.5, 60, 0)];
         let (_, _, notes) = take_to_clip(&take, 1.0, 4.0, Some(4.0)).unwrap();
         assert_eq!((notes[0].start, notes[0].length), (3.5, 0.5));
-    }
-
-    #[test]
-    fn slugs_are_safe_folder_names() {
-        assert_eq!(slugify("Mi primera canción"), "mi-primera-cancion");
-        assert_eq!(slugify("../../etc"), "etc");
-        assert_eq!(slugify("¿?"), "");
     }
 }

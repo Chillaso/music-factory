@@ -1,5 +1,7 @@
 //! Usa el servidor como lo haría un cliente: por HTTP y por MCP, sin tarjeta de sonido.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,7 +37,7 @@ fn start_shared(dir: &TempDir) -> (Router, Arc<Shared>) {
     })
     .unwrap();
     let shared = live.shared.clone();
-    let studio = Studio::open(dir.path().into(), live).unwrap();
+    let studio = Studio::open(dir.path().into(), false, live).unwrap();
     (router(Arc::new(studio), vec![]), shared)
 }
 
@@ -383,6 +385,210 @@ async fn exports_and_projects() {
     );
     let (status, _) = call(&app, "POST", "/api/projects/nada/open", Value::Null).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// Todos los archivos de una carpeta, para comprobar que nada los ha tocado.
+fn contents(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(contents(&path));
+        } else {
+            found.insert(path.clone(), std::fs::read(path).unwrap());
+        }
+    }
+    found
+}
+
+fn slugs(library: &Value) -> Vec<&str> {
+    let songs = library["songs"].as_array().unwrap();
+    let mut slugs: Vec<_> = songs.iter().map(|s| s["slug"].as_str().unwrap()).collect();
+    slugs.sort_unstable();
+    slugs
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn songs_are_copied_renamed_and_recovered() {
+    let (dir, app) = app();
+    let first = dir.path().join("mi-primera-cancion");
+    let original = contents(&first);
+
+    // La copia es independiente: cambiarla no toca la original.
+    let uri = "/api/projects/mi-primera-cancion/duplicate";
+    let copy = ok(&app, "POST", uri, json!({})).await;
+    assert_eq!(copy["name"], "Mi primera canción (copia)");
+    let copy = copy["slug"].as_str().unwrap().to_owned();
+    ok(
+        &app,
+        "POST",
+        &format!("/api/projects/{copy}/open"),
+        json!({}),
+    )
+    .await;
+    let tempo = json!([{ "type": "update_project", "set": { "tempo": 150 } }]);
+    ok(&app, "POST", "/api/commands", json!({ "commands": tempo })).await;
+    assert_eq!(contents(&first), original);
+
+    // Cambiar el nombre no mueve la carpeta, y el de la abierta se puede deshacer.
+    let rename = json!({ "name": "  Techno  " });
+    ok(&app, "PATCH", &format!("/api/projects/{copy}"), rename).await;
+    let song = state(&app).await;
+    assert_eq!(
+        (&song["project"]["name"], &song["slug"]),
+        (&json!("Techno"), &json!(copy))
+    );
+    let rename = json!({ "name": "Lenta" });
+    ok(&app, "PATCH", "/api/projects/mi-primera-cancion", rename).await;
+
+    // Al eliminar la abierta se abre otra, y lo eliminado vuelve igual que estaba.
+    let before = contents(&dir.path().join(&copy));
+    let deleted = ok(
+        &app,
+        "DELETE",
+        &format!("/api/projects/{copy}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(deleted["opened"], "mi-primera-cancion");
+    let now = state(&app).await;
+    assert_eq!(now["project"]["name"], "Lenta");
+    assert!(!dir.path().join(&copy).exists());
+
+    // Una edición pensada para la canción anterior no se aplica a esta.
+    let late = json!({ "commands": tempo, "base_revision": song["revision"] });
+    let (status, _) = call(&app, "POST", "/api/commands", late).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let id = deleted["trash_id"].as_str().unwrap();
+    let library = ok(&app, "GET", "/api/projects", Value::Null).await;
+    assert_eq!(slugs(&library), ["mi-primera-cancion"]);
+    assert_eq!(library["trash"][0]["id"], id);
+    assert_eq!(library["trash"][0]["name"], "Techno");
+    ok(
+        &app,
+        "POST",
+        &format!("/api/trash/{id}/restore"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(contents(&dir.path().join(&copy)), before);
+
+    // Eliminar la única canción deja una nueva abierta.
+    for slug in [copy.as_str(), "mi-primera-cancion"] {
+        ok(
+            &app,
+            "DELETE",
+            &format!("/api/projects/{slug}"),
+            Value::Null,
+        )
+        .await;
+    }
+    let library = ok(&app, "GET", "/api/projects", Value::Null).await;
+    assert_eq!(library["songs"].as_array().unwrap().len(), 1);
+    assert_eq!(library["trash"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_deletes_with_the_same_care() {
+    let (dir, app) = app();
+    let (failed, _) = tool(
+        &app,
+        "open_song",
+        json!({ "new_name": "Vacía", "empty": true }),
+    )
+    .await;
+    assert!(!failed);
+    let song = state(&app).await;
+    assert_eq!(song["project"]["tracks"], json!([]));
+
+    let (failed, text) = tool(&app, "delete_song", json!({ "slug": "../fuera" })).await;
+    assert!(failed, "{text}");
+    let slug = json!({ "slug": "mi-primera-cancion" });
+    let (failed, deleted) = tool(&app, "delete_song", slug).await;
+    assert!(!failed, "{deleted}");
+    let deleted: Value = serde_json::from_str(&deleted).unwrap();
+    assert_eq!(deleted["opened"], Value::Null, "no era la abierta");
+    let id = &deleted["trash_id"];
+
+    // Borrar para siempre exige acertar el nombre, y solo alcanza a la papelera.
+    for (id, name) in [
+        (id, "Vacía"),
+        (&json!("vacia"), "Vacía"),
+        (&json!("../vacia"), "Vacía"),
+    ] {
+        let request = json!({ "id": id, "confirm_name": name });
+        let (failed, text) = tool(&app, "purge_song", request).await;
+        assert!(failed, "{text}");
+    }
+    assert!(
+        dir.path()
+            .join(".papelera")
+            .join(id.as_str().unwrap())
+            .exists()
+    );
+    let request = json!({ "id": id, "confirm_name": "Mi primera canción" });
+    let (failed, text) = tool(&app, "purge_song", request).await;
+    assert!(!failed, "{text}");
+    let library = ok(&app, "GET", "/api/projects", Value::Null).await;
+    assert_eq!(
+        (slugs(&library), &library["trash"]),
+        (vec!["vacia"], &json!([]))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_songs_folder_can_change() {
+    let (dir, app) = app();
+    ok(&app, "POST", "/api/projects", json!({ "name": "Otra" })).await;
+    let original = contents(&dir.path().join("otra"));
+    let other = tempfile::tempdir().unwrap();
+    // Lo que ya hubiera en la carpeta elegida no se toca, aunque coincida el nombre.
+    std::fs::create_dir(other.path().join("otra")).unwrap();
+    std::fs::write(other.path().join("otra/foto.jpg"), "mía").unwrap();
+
+    let parent = json!({ "parent": other.path(), "name": "Música nueva" });
+    let created = ok(&app, "POST", "/api/folders", parent).await;
+    assert_eq!(created["songs"], 0);
+    assert!(created["parent"].as_str().is_some());
+
+    let request = json!({ "path": other.path(), "copy_songs": true });
+    let library = ok(&app, "POST", "/api/folder", request).await;
+    assert_eq!(slugs(&library), ["mi-primera-cancion", "otra-2"]);
+    assert_eq!(library["current"], "otra-2", "sigue abierta la misma");
+    assert_eq!(library["recent_folders"], json!([dir.path()]));
+    assert_eq!(
+        std::fs::read(other.path().join("otra/foto.jpg")).unwrap(),
+        "mía".as_bytes()
+    );
+
+    let tempo = json!([{ "type": "update_project", "set": { "tempo": 70 } }]);
+    ok(&app, "POST", "/api/commands", json!({ "commands": tempo })).await;
+    assert_eq!(contents(&dir.path().join("otra")), original);
+
+    // No se puede guardar dentro de una canción ni en una ruta que no existe.
+    for bad in [
+        other.path().join("otra-2"),
+        other.path().join("nada"),
+        "nada".into(),
+    ] {
+        let (status, _) = call(&app, "POST", "/api/folder", json!({ "path": bad })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}");
+    }
+
+    // Se recuerda al reiniciar, con la misma canción abierta.
+    drop(app);
+    let again = start(&dir);
+    assert_eq!(state(&again).await["slug"], "otra-2");
+    drop(again);
+
+    // Si la carpeta falta, se avisa y no se crea otra vacía en su lugar.
+    let path = other.path().to_owned();
+    other.close().unwrap();
+    let library = ok(&start(&dir), "GET", "/api/projects", Value::Null).await;
+    assert_eq!(library["missing_folder"], json!(path));
+    assert_eq!(library["folder"], json!(dir.path()));
+    assert!(!path.exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

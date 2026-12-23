@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::Studio;
+use crate::projects::FolderRequest;
 use crate::studio::{
     ControllerRequest, ExportFormat, NoteRequest, SamplerRequest, TransportRequest,
 };
@@ -67,6 +68,56 @@ struct OpenSong {
     slug: Option<String>,
     /// Nombre para crear una canción nueva.
     new_name: Option<String>,
+    /// Solo al crear: sin batería, bajo ni teclas.
+    #[serde(default)]
+    empty: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct RenameSong {
+    slug: String,
+    name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct DuplicateSong {
+    slug: String,
+    /// Si se omite, el de la original con «(copia)».
+    name: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SongSlug {
+    /// Tal como aparece en `list_songs`.
+    slug: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct TrashId {
+    /// El `id` de la canción en `trash`, dentro de `list_songs`.
+    id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PurgeSong {
+    /// El `id` de la canción en `trash`, dentro de `list_songs`.
+    id: String,
+    /// Nombre exacto de la canción que la persona ha confirmado que quiere borrar.
+    confirm_name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ListFolders {
+    /// Ruta completa. Si se omite, la carpeta de canciones.
+    path: Option<PathBuf>,
+    /// Crea antes una carpeta con este nombre dentro de `path`.
+    create: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ShowFolder {
+    /// Si se omite, la carpeta de todas las canciones.
+    slug: Option<String>,
 }
 
 type ToolResult = Result<CallToolResult, ErrorData>;
@@ -203,19 +254,91 @@ impl Tools {
         self.run(move |s| s.export(request.format)).await
     }
 
-    #[tool(description = "Lista las canciones guardadas, la más reciente primero.")]
+    #[tool(
+        description = "Lista las canciones guardadas, la cambiada más recientemente primero, con su carpeta en el disco. También dice cuál está abierta (current), en qué carpeta se guardan (folder) y qué hay en la papelera (trash)."
+    )]
     async fn list_songs(&self) -> ToolResult {
-        self.run(|s| s.list_projects()).await
+        self.run(|s| s.library()).await
     }
 
     #[tool(
-        description = "Abre una canción guardada (slug) o crea una nueva (new_name) con batería, bajo y teclas."
+        description = "Cambia el nombre de una canción, esté abierta o no. Su carpeta y su slug no cambian."
+    )]
+    async fn rename_song(&self, Parameters(request): Parameters<RenameSong>) -> ToolResult {
+        self.run(move |s| s.rename_project(&request.slug, &request.name, Author::Ai))
+            .await
+    }
+
+    #[tool(
+        description = "Copia una canción con sus samples, sin abrir la copia. Útil antes de un cambio grande."
+    )]
+    async fn duplicate_song(&self, Parameters(request): Parameters<DuplicateSong>) -> ToolResult {
+        self.run(move |s| s.duplicate_project(&request.slug, request.name.as_deref()))
+            .await
+    }
+
+    #[tool(
+        description = "Mueve una canción a la papelera; se recupera con restore_song. Solo si la persona lo ha pedido y ha quedado claro cuál es. Si es la abierta, se abre otra."
+    )]
+    async fn delete_song(&self, Parameters(request): Parameters<SongSlug>) -> ToolResult {
+        self.run(move |s| s.delete_project(&request.slug)).await
+    }
+
+    #[tool(description = "Recupera una canción de la papelera, sin abrirla.")]
+    async fn restore_song(&self, Parameters(request): Parameters<TrashId>) -> ToolResult {
+        self.run(move |s| s.restore_project(&request.id)).await
+    }
+
+    #[tool(
+        description = "Borra PARA SIEMPRE una canción de la papelera, con sus samples y exportaciones. No se puede deshacer. Di antes a la persona el nombre de la canción y espera a que confirme.",
+        annotations(destructive_hint = true)
+    )]
+    async fn purge_song(&self, Parameters(request): Parameters<PurgeSong>) -> ToolResult {
+        self.run(move |s| s.purge_project(&request.id, &request.confirm_name))
+            .await
+    }
+
+    #[tool(
+        description = "Mira las carpetas del ordenador de la persona para elegir dónde guardar las canciones, y crea una nueva si se indica create."
+    )]
+    async fn list_folders(&self, Parameters(request): Parameters<ListFolders>) -> ToolResult {
+        self.run(move |s| match request.create {
+            None => s.browse(request.path.as_deref()),
+            Some(name) => {
+                let parent = request.path.unwrap_or_else(|| s.songs_folder());
+                s.create_folder(&parent, &name)
+            }
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Cambia la carpeta donde se guardan las canciones. Las que ya hay se quedan donde están; con copy_songs se copian también a la nueva. Pregunta antes a la persona."
+    )]
+    async fn set_folder(&self, Parameters(request): Parameters<FolderRequest>) -> ToolResult {
+        self.run(move |s| {
+            s.set_folder(&request)?;
+            s.library()
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Abre en la pantalla de la persona la carpeta de una canción, con sus samples y exportaciones, o la de todas."
+    )]
+    async fn show_folder(&self, Parameters(request): Parameters<ShowFolder>) -> ToolResult {
+        self.run(move |s| Ok(json!({ "path": s.show_folder(request.slug.as_deref())? })))
+            .await
+    }
+
+    #[tool(
+        description = "Abre una canción guardada (slug) o crea una nueva (new_name) con batería, bajo y teclas, o vacía (empty)."
     )]
     async fn open_song(&self, Parameters(request): Parameters<OpenSong>) -> ToolResult {
         self.run(move |s| {
             match (request.slug, request.new_name) {
                 (Some(slug), None) => s.open_project(&slug)?,
-                (None, Some(name)) => drop(s.create_project(&name)?),
+                (None, Some(name)) => drop(s.create_project(&name, request.empty)?),
                 _ => anyhow::bail!("indica slug o new_name, solo uno"),
             }
             Ok(s.state())

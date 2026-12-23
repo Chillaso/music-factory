@@ -19,9 +19,27 @@ devuelven `{ "error": "..." }` con 400, 404 (no existe) o 409 (la revisión ya n
 | `POST /api/output` | `{ id? }` | Cambia de salida (`null`: la del sistema) y toca tres notas de prueba. Sin `id`, solo la prueba |
 | `POST /api/notes` | `{ pitch, velocity, track_id? }` | Pulsa (o suelta, con `velocity` 0) una nota |
 | `POST /api/export` | `{ format }` | `wav` o `midi`. Devuelve `path` y `peak` |
-| `GET /api/files/{path}` | | Descarga `samples/...` o `exports/...` |
-| `GET`, `POST /api/projects` | `{ name }` al crear | Lista canciones, o crea una y la abre |
-| `POST /api/projects/{slug}/open` | | Abre una canción |
+| `GET /api/files/{path}` | | Descarga `samples/...` o `exports/...` de la canción abierta |
+
+### Canciones y carpetas
+
+`slug` es el nombre de la carpeta de la canción: la identifica y no cambia al cambiarle el nombre.
+Las rutas son del ordenador donde corre el motor, no del que abre la web.
+
+| Método y ruta | Cuerpo | Qué hace |
+| --- | --- | --- |
+| `GET /api/projects` | | `folder`, `current`, `songs`, `trash`, `recent_folders`, `missing_folder` y `fixed` |
+| `POST /api/projects` | `{ name, empty? }` | Crea una canción y la abre. `empty`: sin pistas |
+| `POST /api/projects/{slug}/open` | | La abre y devuelve el estado |
+| `PATCH /api/projects/{slug}` | `{ name }` | Cambia el nombre. Si es la abierta, se puede deshacer |
+| `POST /api/projects/{slug}/duplicate` | `{ name? }` | La copia con sus samples, sin exportaciones y sin abrirla |
+| `DELETE /api/projects/{slug}` | | A la papelera. Devuelve `trash_id` y `opened`, la que se ha abierto si era la actual |
+| `POST /api/trash/{id}/restore` | | La recupera, sin abrirla |
+| `POST /api/trash/{id}/purge` | `{ confirm_name }` | La borra para siempre. Falla si el nombre no coincide |
+| `GET /api/folders?path=` | | Carpetas dentro de `path` (o de la actual), cuántas canciones hay y sitios habituales |
+| `POST /api/folders` | `{ parent, name }` | Crea una carpeta |
+| `POST /api/folder` | `{ path, copy_songs? }` | Cambia dónde se guardan. Las originales no se tocan |
+| `POST /api/folder/show` | `{ slug? }` | Abre la carpeta en el explorador de archivos del ordenador |
 
 `kind`: `next_step`, `drums`, `chords`, `bass`. `style`: `lofi`, `house`, `trap`, `pop`.
 `mode`: `auto`, `keys`, `slices`, `kit`. Los comandos están en la [referencia](referencia.md).
@@ -31,6 +49,7 @@ devuelven `{ "error": "..." }` con 400, 404 (no existe) o 409 (la revisión ya n
 El servidor envía:
 
 - `{ "type": "changed", "slug", "revision" }`: pide `GET /api/state` si no tienes esa revisión.
+- `{ "type": "library" }`: han cambiado las canciones guardadas, la papelera o la carpeta.
 - `{ "type": "transport", "playing", "recording", "metronome", "beat", "peak", ... }`: hasta 30 veces
   por segundo mientras cambie.
 - `{ "type": "key", "pitch", "velocity" }`, `{ "type": "pad", "index", "velocity" }` y

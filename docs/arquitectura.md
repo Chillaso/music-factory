@@ -36,7 +36,7 @@ No bajes el valor por defecto sin probarlo con ellos recién abiertos, sin otro 
 ## Por dónde sale el sonido
 
 En Linux el motor pregunta a PipeWire (`pw-dump`) y mueve solo su propio sonido (`pw-metadata`), sin
-tocar la salida del sistema. La elegida se guarda en `ajustes.json`, junto a las canciones. En Windows
+tocar la salida del sistema. La elegida se guarda en `ajustes.json`, en la carpeta de arranque. En Windows
 se usa la del sistema.
 
 ## El controlador
@@ -98,14 +98,40 @@ que más rápido que en tiempo real.
 ## Una canción es una carpeta
 
 ```
-MusicFactory/mi-primera-cancion/
-  project.json   la canción, en texto legible
-  samples/       los audios originales, sin convertir
-  exports/       WAV y MIDI exportados
+MusicFactory/
+  mi-primera-cancion/
+    project.json   la canción, en texto legible
+    samples/       los audios originales, sin convertir
+    exports/       WAV y MIDI exportados
+  .papelera/       canciones eliminadas, enteras
 ```
 
 Los samples se abren en cualquier programa, el MIDI lleva las notas a otro DAW y la carpeta se puede
 copiar o guardar en Git. No edites `project.json` con la canción abierta: el motor lo sobrescribirá.
+
+- **Se guarda antes de darse por hecho.** Si el disco falla, el cambio se rechaza. Por eso la web puede
+  decir «Guardada» sin un botón de guardar.
+- **La carpeta no cambia de nombre** aunque cambie el de la canción: otro programa puede estar usando sus
+  samples. Los archivos exportados sí llevan el nombre actual.
+- **Cada canción tiene sus propios samples.** Duplicar los copia, así que eliminar una nunca deja muda a
+  otra.
+- **Eliminar es mover a `.papelera`**, en la misma carpeta: es un cambio de nombre, instantáneo y
+  completo. Nada se borra solo; borrar para siempre pide el nombre exacto.
+- **Solo se lista lo nuestro.** `project.json` es un nombre corriente: si no tiene la forma de una canción,
+  se ignora y no se puede eliminar desde aquí.
+
+### Elegir la carpeta
+
+El navegador no sirve para elegirla: solo ve las del dispositivo donde está abierto y no dice su ruta. Por
+eso el motor enseña las suyas. Al cambiar, las canciones se copian o se quedan, pero nunca se mueven: mover
+entre discos es copiar y borrar, y no compensa el riesgo.
+
+La elegida se apunta en `ajustes.json`, que sigue en la carpeta de arranque (`MusicFactory` o la de
+`--projects`). Si al arrancar no aparece, por ejemplo por un disco sin enchufar, se usa la de arranque y se
+avisa, sin crear otra vacía en su lugar. `--projects` manda sobre la elegida.
+
+Al abrir otra canción, la `revision` sigue contando desde la anterior. Así, si una IA leyó la canción A y tú
+has abierto la B, su edición se rechaza en vez de caer en la B.
 
 ## Conectar cuentas de IA
 
