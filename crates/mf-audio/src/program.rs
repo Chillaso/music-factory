@@ -19,6 +19,8 @@ pub struct Program {
     pub(crate) end: u64,
     /// Pista que suena al tocar el teclado MIDI.
     pub(crate) live_track: Option<u16>,
+    /// Pista que suena al tocar los pads del controlador.
+    pub(crate) pad_track: Option<u16>,
 }
 
 pub(crate) struct TrackProgram {
@@ -27,6 +29,8 @@ pub(crate) struct TrackProgram {
     pub attack: f32,
     pub release: f32,
     pub zones: Vec<ZoneProgram>,
+    /// Nota de cada sonido, en orden: el primer pad toca la primera.
+    pub pads: Vec<u8>,
 }
 
 pub(crate) struct ZoneProgram {
@@ -60,6 +64,7 @@ impl Program {
         library: &mut Library,
         rate: u32,
         live_track: Option<&str>,
+        pad_track: Option<&str>,
     ) -> Result<Self> {
         let frames_per_beat = f64::from(rate) * 60.0 / project.tempo;
         let frame = |beat: f64| (beat * frames_per_beat).round() as u64;
@@ -95,6 +100,7 @@ impl Program {
                 attack: instrument.attack_ms / 1000.0 * rate as f32,
                 release: instrument.release_ms / 1000.0 * rate as f32,
                 zones,
+                pads: instrument.pads(),
             });
             for clip in &track.clips {
                 for note in clip.notes.iter().filter(|n| n.start < clip.length) {
@@ -126,6 +132,7 @@ impl Program {
             loop_region: project.loop_region.map(|l| (frame(l.start), frame(l.end))),
             end: frame(project.end()),
             live_track: live_track.and_then(live),
+            pad_track: pad_track.and_then(live),
         })
     }
 }

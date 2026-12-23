@@ -1,14 +1,20 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use mf_audio::{Library, Live, Message, Program, RecordedNote, SampleData, SamplerMode};
+use mf_audio::{
+    Control, KNOBS, Library, Live, Message, Outputs, Program, RecordedNote, SampleData, SamplerMode,
+};
 use mf_core::{Author, Command, HistoryEntry, Idea, IdeaRequest, Note, Project, Session};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
+
+use crate::knobs::{DEFAULT_KNOBS, KnobTarget, Knobs};
+
+const SETTINGS_FILE: &str = "ajustes.json";
 
 /// El estudio: la canción abierta, el motor de sonido y todo lo que se puede hacer con ellos.
 ///
@@ -19,7 +25,40 @@ pub struct Studio {
     live: Live,
     inner: Mutex<Inner>,
     transport: Mutex<Transport>,
+    /// Preferencias del equipo, iguales para todas las canciones.
+    settings: Mutex<Settings>,
     events: broadcast::Sender<Event>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    knobs: [KnobTarget; KNOBS],
+    /// Salida de sonido elegida. Sin ella se usa la del sistema.
+    output: Option<ChosenOutput>,
+}
+
+/// El nombre se guarda para poder decir cuál falta cuando está desenchufada.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChosenOutput {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OutputState {
+    #[serde(flatten)]
+    outputs: Outputs,
+    chosen: Option<ChosenOutput>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            knobs: DEFAULT_KNOBS,
+            output: None,
+        }
+    }
 }
 
 struct Inner {
@@ -27,9 +66,34 @@ struct Inner {
     session: Session,
     library: Library,
     live_track: Option<String>,
+    /// Última pista de pads elegida. Puede haber dejado de servir: usa [`Inner::pads`].
+    pad_track: Option<String>,
+    knobs: Knobs,
     metronome: bool,
     /// Pista en la que se está grabando.
     recording: Option<String>,
+}
+
+impl Inner {
+    /// Pista que tocan los pads: la última elegida o, si no, la primera que tenga pads.
+    fn pads(&self, project: &Project) -> Option<String> {
+        let has_pads = |id: &str| {
+            let track = project.track(id)?;
+            let instrument = project.instrument(&track.instrument_id)?;
+            (!instrument.pads().is_empty()).then(|| id.to_owned())
+        };
+        let chosen = self.pad_track.as_deref().and_then(has_pads);
+        chosen.or_else(|| project.tracks.iter().find_map(|t| has_pads(&t.id)))
+    }
+
+    /// Elegir una pista de pads la deja también lista para los pads del controlador.
+    fn choose_live(&mut self, project: &Project, id: String) {
+        let before = self.pad_track.replace(id.clone());
+        if self.pads(project).as_ref() != Some(&id) {
+            self.pad_track = before;
+        }
+        self.live_track = Some(id);
+    }
 }
 
 /// Avisos que reciben los clientes por WebSocket.
@@ -42,6 +106,20 @@ pub enum Event {
         revision: u64,
     },
     Transport(Transport),
+    /// Se ha tocado algo en el controlador. Sirve para iluminarlo en pantalla.
+    Key {
+        pitch: u8,
+        velocity: u8,
+    },
+    Pad {
+        index: u8,
+        velocity: u8,
+    },
+    Knob {
+        index: u8,
+        /// Valor nuevo del ajuste, en sus unidades. `null` si la rueda no mueve nada.
+        value: Option<f64>,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -65,7 +143,13 @@ pub struct State {
     pub project: Arc<Project>,
     /// Pista que suena y se graba al tocar el teclado MIDI.
     pub live_track_id: Option<String>,
+    /// Pista que suena al tocar los pads del controlador.
+    pub pad_track_id: Option<String>,
     pub midi_devices: Vec<String>,
+    /// Programa que tiene puesto el controlador, si sabe decirlo.
+    pub controller_program: Option<String>,
+    /// Qué mueve cada rueda, de la 1 a la 8.
+    pub knobs: [KnobTarget; KNOBS],
     pub audio_output: String,
     pub sample_rate: u32,
     pub transport: Transport,
@@ -96,6 +180,32 @@ pub struct TransportRequest {
     pub metronome: Option<bool>,
     /// Pista que sonará y se grabará al tocar el teclado MIDI.
     pub live_track_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ControllerRequest {
+    /// Qué mueve cada una de las 8 ruedas.
+    pub knobs: Option<[KnobTarget; KNOBS]>,
+    /// Pista que tocan los pads. Cada pad toca un sonido, en orden de nota.
+    pub pad_track_id: Option<String>,
+    /// Vuelve a leer el programa del controlador, por si se ha cambiado en él.
+    pub reload: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutputRequest {
+    /// Salida elegida. `null` sigue a la del sistema; si se omite, solo se prueba el sonido.
+    #[serde(default, deserialize_with = "present")]
+    pub id: Option<Option<String>>,
+}
+
+/// Distingue un campo con `null` de uno que no está.
+fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -154,17 +264,26 @@ impl Studio {
         };
         let mut inner = load(&projects, slug)?;
         let project = inner.session.project().clone();
+        let pads = inner.pads(&project);
         let program = build(
             &mut inner.library,
             &project,
             live.output.rate,
             inner.live_track.as_deref(),
+            pads.as_deref(),
         )?;
+        let settings = read_settings(&projects.join(SETTINGS_FILE));
+        if live.audio
+            && let Some(output) = settings.output.clone()
+        {
+            thread::spawn(move || restore_output(&output));
+        }
         let studio = Self {
             projects,
             live,
             inner: Mutex::new(inner),
             transport: Mutex::default(),
+            settings: Mutex::new(settings),
             events: broadcast::channel(256).0,
         };
         studio.send_program(program)?;
@@ -186,6 +305,7 @@ impl Studio {
     fn tick(&self) {
         let shared = &self.live.shared;
         shared.collect();
+        self.read_controller();
         let (metronome, recording) = {
             let inner = self.lock();
             (inner.metronome, inner.recording.is_some())
@@ -207,18 +327,75 @@ impl Studio {
         }
     }
 
+    /// Avisa a la pantalla de lo que se toca y convierte los giros en ajustes de la canción.
+    fn read_controller(&self) {
+        let controls = &self.live.shared.controls;
+        let mut inner = self.lock();
+        let mut turned = false;
+        // Con límite, para que un controlador averiado no retenga el estudio.
+        for control in std::iter::from_fn(|| controls.pop()).take(1024) {
+            let event = match control {
+                Control::Key { pitch, velocity } => Event::Key { pitch, velocity },
+                Control::Pad { index, velocity } => Event::Pad { index, velocity },
+                Control::Knob { index, value } => {
+                    let project = inner.session.project().clone();
+                    let (live, pads) = (inner.live_track.clone(), inner.pads(&project));
+                    let slot = usize::from(index);
+                    let target = self.settings.lock().expect("ajustes").knobs[slot];
+                    let (live, pads) = (live.as_deref(), pads.as_deref());
+                    let value = inner.knobs.turn(slot, value, target, &project, live, pads);
+                    turned |= value.is_some();
+                    Event::Knob { index, value }
+                }
+            };
+            let _ = self.events.send(event);
+        }
+        for (command, message) in inner.knobs.finished(Instant::now()) {
+            // Falla si han borrado la pista a mitad del giro; entonces no hay nada que guardar.
+            let done = self.apply_locked(
+                &mut inner,
+                vec![command],
+                Author::Human,
+                Some(message),
+                None,
+            );
+            if let Err(e) = done {
+                eprintln!("rueda: {e:#}");
+            }
+            turned = true;
+        }
+        if turned && let Err(e) = self.preview_knobs(&mut inner) {
+            eprintln!("rueda: {e:#}");
+        }
+    }
+
+    /// Hace sonar los giros en marcha sin guardarlos.
+    fn preview_knobs(&self, inner: &mut Inner) -> Result<()> {
+        let commands = inner.knobs.preview();
+        if commands.is_empty() {
+            return Ok(());
+        }
+        let (project, _) = inner.session.prepare(commands, None)?;
+        let program = self.build_program(inner, &project)?;
+        self.send_program(program)
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
     }
 
     pub fn state(&self) -> State {
         let inner = self.lock();
+        let devices = self.live.midi_devices();
         State {
             slug: inner.slug.clone(),
             revision: inner.session.revision(),
             project: inner.session.project().clone(),
             live_track_id: inner.live_track.clone(),
-            midi_devices: self.live.midi_devices(),
+            pad_track_id: inner.pads(inner.session.project()),
+            controller_program: devices.iter().find_map(|d| d.layout.program.clone()),
+            midi_devices: devices.into_iter().map(|d| d.name).collect(),
+            knobs: self.settings.lock().expect("ajustes").knobs,
             audio_output: self.live.output.device.clone(),
             sample_rate: self.live.output.rate,
             transport: self.transport.lock().expect("transporte").clone(),
@@ -252,11 +429,13 @@ impl Studio {
         let mut next = load(&self.projects, slug.into())?;
         let program = {
             let project = next.session.project().clone();
+            let pads = next.pads(&project);
             build(
                 &mut next.library,
                 &project,
                 self.live.output.rate,
                 next.live_track.as_deref(),
+                pads.as_deref(),
             )?
         };
         let mut inner = self.lock();
@@ -413,7 +592,11 @@ impl Studio {
             volume_db: -6.0,
             pan: 0.0,
         };
-        let previous = inner.live_track.replace(track_id.clone());
+        let previous = (inner.live_track.clone(), inner.pad_track.clone());
+        inner.live_track = Some(track_id.clone());
+        if zones.iter().all(|z| z.low == z.high) {
+            inner.pad_track = Some(track_id.clone());
+        }
         let message = Some(format!("Sampler '{}'", request.name));
         match self.apply_locked(&mut inner, vec![instrument, track], author, message, None) {
             Ok(applied) => Ok(SamplerCreated {
@@ -424,7 +607,7 @@ impl Studio {
                 pads,
             }),
             Err(e) => {
-                inner.live_track = previous;
+                (inner.live_track, inner.pad_track) = previous;
                 Err(e)
             }
         }
@@ -441,8 +624,8 @@ impl Studio {
             if inner.recording.is_some() {
                 bail!("para la grabación antes de cambiar de pista");
             }
-            inner.live_track = Some(id);
             let project = inner.session.project().clone();
+            inner.choose_live(&project, id);
             let program = self.build_program(&mut inner, &project)?;
             self.send_program(program)?;
             self.announce(&inner);
@@ -479,6 +662,77 @@ impl Studio {
         Ok(None)
     }
 
+    pub fn set_controller(&self, request: ControllerRequest) -> Result<()> {
+        let mut inner = self.lock();
+        if let Some(id) = request.pad_track_id {
+            let project = inner.session.project().clone();
+            if project.track(&id).is_none() {
+                return Err(mf_core::Error::NotFound { kind: "pista", id }.into());
+            }
+            if inner.recording.is_some() {
+                bail!("para la grabación antes de cambiar de pista");
+            }
+            let before = inner.pad_track.replace(id.clone());
+            if inner.pads(&project).as_ref() != Some(&id) {
+                inner.pad_track = before;
+                bail!("esa pista es de teclas; los pads necesitan un sonido por nota");
+            }
+            let program = self.build_program(&mut inner, &project)?;
+            self.send_program(program)?;
+        }
+        if let Some(knobs) = request.knobs {
+            self.change_settings(|s| s.knobs = knobs)?;
+        }
+        if request.reload {
+            self.live.reload_midi();
+        }
+        self.announce(&inner);
+        Ok(())
+    }
+
+    fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
+        let mut settings = self.settings.lock().expect("ajustes");
+        let mut next = settings.clone();
+        change(&mut next);
+        write_json(&self.projects.join(SETTINGS_FILE), &next)?;
+        *settings = next;
+        Ok(())
+    }
+
+    pub fn outputs(&self) -> OutputState {
+        OutputState {
+            outputs: if self.live.audio {
+                mf_audio::outputs()
+            } else {
+                Outputs::default()
+            },
+            chosen: self.settings.lock().expect("ajustes").output.clone(),
+        }
+    }
+
+    /// Cambia por dónde suena este programa y toca tres notas para comprobarlo.
+    pub fn set_output(&self, request: OutputRequest) -> Result<()> {
+        if let Some(id) = request.id {
+            let available = self.outputs();
+            let output = match id {
+                Some(id) => {
+                    let found = available.outputs.list.into_iter().find(|o| o.id == id);
+                    let found = found.context("esa salida ya no está disponible")?;
+                    Some(ChosenOutput {
+                        id,
+                        name: found.name,
+                    })
+                }
+                None => None,
+            };
+            mf_audio::choose_output(output.as_ref().map(|o| o.id.as_str()))?;
+            self.change_settings(|s| s.output = output)?;
+            // El sistema tarda un instante en mover el sonido.
+            thread::sleep(Duration::from_millis(200));
+        }
+        self.send(Message::Test)
+    }
+
     fn finish_recording(
         &self,
         inner: &mut Inner,
@@ -496,27 +750,36 @@ impl Studio {
         let recorded: Vec<_> = std::iter::from_fn(|| shared.recorded.pop()).collect();
         let bar = f64::from(inner.session.project().beats_per_bar);
         let loop_end = inner.session.project().loop_region.map(|l| l.end);
-        let Some((start, length, notes)) = take_to_clip(&recorded, shared.beat(), bar, loop_end)
-        else {
+        let project = inner.session.project().clone();
+        let pad_track = inner.pads(&project).unwrap_or_else(|| track_id.clone());
+        // Lo tocado con teclas y con pads va cada uno a su pista, o junto si es la misma.
+        let mut takes = vec![(track_id, vec![])];
+        if pad_track != takes[0].0 {
+            takes.push((pad_track, vec![]));
+        }
+        for note in recorded {
+            let slot = if note.pad { takes.len() - 1 } else { 0 };
+            takes[slot].1.push(note);
+        }
+        let commands: Vec<Command> = takes
+            .into_iter()
+            .filter_map(|(track_id, notes)| {
+                let (start, length, notes) = take_to_clip(&notes, shared.beat(), bar, loop_end)?;
+                Some(Command::AddClip {
+                    id: None,
+                    track_id,
+                    name: "Grabación".into(),
+                    start,
+                    length,
+                    notes,
+                })
+            })
+            .collect();
+        if commands.is_empty() {
             return Ok(None);
-        };
-        let name = "Grabación".into();
-        let clip = Command::AddClip {
-            id: None,
-            track_id,
-            name,
-            start,
-            length,
-            notes,
-        };
-        self.apply_locked(
-            inner,
-            vec![clip],
-            author,
-            Some("Grabación MIDI".into()),
-            None,
-        )
-        .map(Some)
+        }
+        self.apply_locked(inner, commands, author, Some("Grabación MIDI".into()), None)
+            .map(Some)
     }
 
     pub fn play_note(&self, request: NoteRequest) -> Result<()> {
@@ -610,11 +873,13 @@ impl Studio {
 
     fn build_program(&self, inner: &mut Inner, project: &Project) -> Result<Program> {
         let live_track = inner.live_track.clone();
+        let pad_track = inner.pads(project);
         build(
             &mut inner.library,
             project,
             self.live.output.rate,
             live_track.as_deref(),
+            pad_track.as_deref(),
         )
     }
 
@@ -645,8 +910,9 @@ fn build(
     project: &Project,
     rate: u32,
     live: Option<&str>,
+    pads: Option<&str>,
 ) -> Result<Program> {
-    Program::build(project, library, rate, live)
+    Program::build(project, library, rate, live, pads)
 }
 
 /// Canciones de la carpeta, la más reciente primero.
@@ -703,17 +969,49 @@ fn load(projects: &Path, slug: String) -> Result<Inner> {
         session,
         library,
         live_track,
+        pad_track: None,
+        knobs: Knobs::default(),
         metronome: false,
         recording: None,
     })
 }
 
-/// Escribe en un archivo aparte y lo renombra: un corte de luz no deja la canción a medias.
 fn save(folder: &Path, project: &Project) -> Result<()> {
-    let temporary = folder.join("project.json.tmp");
-    std::fs::write(&temporary, serde_json::to_string_pretty(project)?)
-        .and_then(|()| std::fs::rename(&temporary, folder.join("project.json")))
-        .with_context(|| format!("no puedo guardar en {}", folder.display()))
+    write_json(&folder.join("project.json"), project)
+}
+
+/// Escribe en un archivo aparte y lo renombra: un corte de luz no lo deja a medias.
+fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, serde_json::to_string_pretty(value)?)
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .with_context(|| format!("no puedo guardar {}", path.display()))
+}
+
+/// Vuelve a la salida elegida. El sistema tarda un poco en dar de alta el sonido del motor.
+fn restore_output(output: &ChosenOutput) {
+    let mut result = Ok(());
+    for _ in 0..20 {
+        thread::sleep(Duration::from_millis(250));
+        result = mf_audio::choose_output(Some(&output.id));
+        if result.is_ok() {
+            return;
+        }
+    }
+    if let Err(e) = result {
+        eprintln!("no puedo usar la salida {}: {e:#}", output.name);
+    }
+}
+
+/// Unos ajustes que faltan o no se entienden no deben impedir abrir el estudio.
+fn read_settings(path: &Path) -> Settings {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Settings::default();
+    };
+    serde_json::from_str(&text).unwrap_or_else(|e| {
+        eprintln!("{} no se entiende y se ignora: {e}", path.display());
+        Settings::default()
+    })
 }
 
 fn slugify(name: &str) -> String {
@@ -798,6 +1096,7 @@ mod tests {
             beat,
             pitch,
             velocity,
+            pad: false,
         }
     }
 

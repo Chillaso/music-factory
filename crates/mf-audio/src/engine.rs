@@ -10,12 +10,17 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use crossbeam_queue::ArrayQueue;
 
 use crate::SampleData;
+use crate::controller::{Control, PADS};
 use crate::program::{Event, Program};
 
 const MAX_VOICES: usize = 64;
 /// Un volumen de voz moderado deja margen para sumar varias pistas sin saturar.
 const VOICE_GAIN: f32 = 0.7;
 const CLICK_FRAMES: u32 = 1_200;
+const TEST_NOTES: [f32; 3] = [523.25, 659.25, 783.99];
+const TEST_NOTE_SECONDS: f32 = 0.25;
+const VIBRATO_HZ: f64 = 5.5;
+const VIBRATO_SEMITONES: f64 = 0.5;
 
 pub enum Message {
     Program(Arc<Program>),
@@ -32,6 +37,21 @@ pub enum Message {
         pitch: u8,
         velocity: u8,
     },
+    /// Pad del controlador: toca el sonido número `index` de la pista de pads. Si no hay
+    /// ninguna, toca `pitch` en la pista del teclado.
+    Pad {
+        index: u8,
+        pitch: u8,
+        velocity: u8,
+    },
+    /// Sube o baja las notas en directo, en semitonos.
+    Bend(f32),
+    /// Vibrato de las notas en directo, de 0 a 1.
+    Vibrato(f32),
+    /// Pedal: mientras está pisado, las teclas siguen sonando al soltarlas.
+    Sustain(bool),
+    /// Tres notas para comprobar por dónde sale el sonido.
+    Test,
 }
 
 /// Pulsación (`velocity` > 0) o liberación grabada, con su posición en negras.
@@ -40,12 +60,16 @@ pub struct RecordedNote {
     pub beat: f64,
     pub pitch: u8,
     pub velocity: u8,
+    /// Viene de un pad, así que va a la pista de pads.
+    pub pad: bool,
 }
 
 /// Lo que comparten el hilo de audio y el resto del programa.
 pub struct Shared {
     pub inbox: ArrayQueue<Message>,
     pub recorded: ArrayQueue<RecordedNote>,
+    /// Gestos en el controlador, para la pantalla y las ruedas.
+    pub controls: ArrayQueue<Control>,
     retired: ArrayQueue<Retired>,
     playing: AtomicBool,
     beat: AtomicU64,
@@ -66,6 +90,7 @@ impl Default for Shared {
         Self {
             inbox: ArrayQueue::new(1024),
             recorded: ArrayQueue::new(8192),
+            controls: ArrayQueue::new(1024),
             retired: ArrayQueue::new(1024),
             playing: AtomicBool::new(false),
             beat: AtomicU64::new(0),
@@ -111,6 +136,8 @@ impl Shared {
 enum Ending {
     /// Tocada en directo: suena hasta que se suelte la tecla.
     Key,
+    /// Tocada con un pad: suena hasta que se suelte ese pad.
+    Pad(u8),
     /// Del secuenciador: se suelta sola tras estos frames.
     After(u64),
     Never,
@@ -141,6 +168,16 @@ pub struct Engine {
     position: u64,
     click: u32,
     click_accent: bool,
+    /// Frames que lleva sonando la prueba de sonido.
+    test: Option<u32>,
+    bend: f32,
+    vibrato: f32,
+    vibrato_phase: f64,
+    sustain: bool,
+    /// Teclas soltadas con el pedal pisado.
+    sustained: [bool; 128],
+    /// Nota que hizo sonar cada pad pulsado.
+    held_pads: [Option<u8>; PADS],
 }
 
 impl Engine {
@@ -155,6 +192,13 @@ impl Engine {
             position: 0,
             click: CLICK_FRAMES,
             click_accent: false,
+            test: None,
+            bend: 0.0,
+            vibrato: 0.0,
+            vibrato_phase: 0.0,
+            sustain: false,
+            sustained: [false; 128],
+            held_pads: [None; PADS],
         }
     }
 
@@ -288,6 +332,24 @@ impl Engine {
                 pitch,
                 velocity,
             } => self.live_note(track, pitch, velocity),
+            Message::Pad {
+                index,
+                pitch,
+                velocity,
+            } => self.live_pad(index, pitch, velocity),
+            Message::Test => self.test = Some(0),
+            Message::Bend(semitones) => self.bend = semitones,
+            Message::Vibrato(amount) => self.vibrato = amount,
+            Message::Sustain(on) => {
+                self.sustain = on;
+                if !on {
+                    for pitch in 0..128u8 {
+                        if self.sustained[usize::from(pitch)] {
+                            self.live_note(None, pitch, 0);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -295,14 +357,18 @@ impl Engine {
         let Some(program) = self.program.clone() else {
             return;
         };
-        if self.recording && self.playing && track.is_none() {
-            let beat = self.position as f64 / program.frames_per_beat;
-            // Si la cola está llena se pierde la nota, pero el audio no se corta.
-            let _ = self.shared.recorded.push(RecordedNote {
-                beat,
-                pitch,
-                velocity,
-            });
+        if track.is_none() {
+            let sustained = &mut self.sustained[usize::from(pitch & 0x7F)];
+            if velocity == 0 && self.sustain {
+                *sustained = true;
+                return;
+            }
+            // Repetir una nota que mantenía el pedal suelta antes la anterior.
+            if std::mem::take(sustained) && velocity > 0 {
+                self.record(&program, pitch, 0, false);
+                self.release(|v| v.ending == Ending::Key && v.pitch == pitch);
+            }
+            self.record(&program, pitch, velocity, false);
         }
         let Some(track) = track.or(program.live_track) else {
             return;
@@ -311,11 +377,53 @@ impl Engine {
             self.shared.live_notes.fetch_add(1, Relaxed);
             self.start(&program, track, pitch, velocity, Ending::Key);
         } else {
-            for v in &mut self.voices {
-                if v.track == track && v.pitch == pitch && v.ending == Ending::Key {
-                    v.releasing = true;
+            self.release(|v| v.track == track && v.pitch == pitch && v.ending == Ending::Key);
+        }
+    }
+
+    fn live_pad(&mut self, index: u8, pitch: u8, velocity: u8) {
+        let Some(program) = self.program.clone() else {
+            return;
+        };
+        let slot = usize::from(index);
+        if velocity == 0 {
+            // Se suelta lo que sonó al pulsar, aunque la canción haya cambiado mientras tanto.
+            match self.held_pads[slot].take() {
+                Some(pitch) => {
+                    self.record(&program, pitch, 0, true);
+                    self.release(|v| v.ending == Ending::Pad(index));
                 }
+                None => self.live_note(None, pitch, 0),
             }
+            return;
+        }
+        let Some(track) = program.pad_track else {
+            return self.live_note(None, pitch, velocity);
+        };
+        let sounds = &program.tracks[usize::from(track)].pads;
+        if let Some(pitch) = sounds.get(slot).copied() {
+            self.held_pads[slot] = Some(pitch);
+            self.record(&program, pitch, velocity, true);
+            self.shared.live_notes.fetch_add(1, Relaxed);
+            self.start(&program, track, pitch, velocity, Ending::Pad(index));
+        }
+    }
+
+    fn record(&self, program: &Program, pitch: u8, velocity: u8, pad: bool) {
+        if self.recording && self.playing {
+            // Si la cola está llena se pierde la nota, pero el audio no se corta.
+            let _ = self.shared.recorded.push(RecordedNote {
+                beat: self.position as f64 / program.frames_per_beat,
+                pitch,
+                velocity,
+                pad,
+            });
+        }
+    }
+
+    fn release(&mut self, which: impl Fn(&Voice) -> bool) {
+        for v in self.voices.iter_mut().filter(|v| which(v)) {
+            v.releasing = true;
         }
     }
 
@@ -396,8 +504,19 @@ impl Engine {
     }
 
     fn mix(&mut self, program: &Program, out: &mut [[f32; 2]]) {
+        // El mando solo afecta a lo que se toca con las teclas, no a la canción ni a los pads.
+        self.vibrato_phase += out.len() as f64 / f64::from(program.rate) * VIBRATO_HZ;
+        self.vibrato_phase %= 1.0;
+        let wave = (self.vibrato_phase * std::f64::consts::TAU).sin();
+        let shift = f64::from(self.bend) + wave * f64::from(self.vibrato) * VIBRATO_SEMITONES;
+        let bend = 2f64.powf(shift / 12.0);
         for v in &mut self.voices {
             let gain = program.tracks[usize::from(v.track)].gain;
+            let step = if v.ending == Ending::Key {
+                v.step * bend
+            } else {
+                v.step
+            };
             for frame in out.iter_mut() {
                 if v.position >= v.end || (v.releasing && v.level <= 0.0) {
                     v.position = v.end;
@@ -419,10 +538,26 @@ impl Engine {
                 let [l, r] = interpolate(&v.sample.frames, v.position);
                 frame[0] += l * level * gain[0];
                 frame[1] += r * level * gain[1];
-                v.position += v.step;
+                v.position += step;
             }
         }
         self.drop_voices(|v| v.position >= v.end);
+
+        for frame in out.iter_mut() {
+            let Some(frames) = self.test else { break };
+            let t = frames as f32 / program.rate as f32;
+            let note = t / TEST_NOTE_SECONDS;
+            let Some(frequency) = TEST_NOTES.get(note as usize) else {
+                self.test = None;
+                break;
+            };
+            // Entra y sale suave para que no chasquee.
+            let shape = (note.fract() * std::f32::consts::PI).sin();
+            let value = (t * frequency * std::f32::consts::TAU).sin() * shape * 0.3;
+            frame[0] += value;
+            frame[1] += value;
+            self.test = Some(frames + 1);
+        }
 
         for frame in out.iter_mut() {
             if self.click >= CLICK_FRAMES {

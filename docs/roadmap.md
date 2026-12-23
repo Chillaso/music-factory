@@ -24,7 +24,10 @@ En marcha, en [Music Factory Web](https://github.com/Chillaso/music-factory-web)
 - [x] Editor de notas (piano roll) que resalta las notas de la tonalidad
 - [x] Pads en pantalla y arrastrar un audio para crear un sampler
 - [x] Botón de ideas, con escuchar antes de aplicar
-- [ ] Perfil para tu Akai: mapa de pads, ruedas y mando, y «mueve un control para asignarlo»
+- [x] Perfil para tu Akai: pads, ruedas, palanca y pedal, con su pantalla para repartirlos
+- [x] Elegir la salida de sonido y probarla
+- [x] Paneles que se pueden cambiar de tamaño
+- [ ] «Mueve un control para asignarlo», y elegir la salida también en Windows
 - [ ] Cuenta atrás antes de grabar y ajuste automático al ritmo (ya se puede ajustar con un botón)
 
 **Aprendes:** ritmo, escalas y a tocar a tiempo.

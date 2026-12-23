@@ -29,6 +29,7 @@ fn program(session: &Session, dir: &Path) -> Program {
         &mut Library::new(dir),
         RATE,
         Some("chords"),
+        Some("drums"),
     )
     .unwrap()
 }
@@ -160,7 +161,8 @@ fn loop_repeats_and_live_playing_is_recorded() {
         Some(RecordedNote {
             beat: 0.25,
             pitch: 64,
-            velocity: 90
+            velocity: 90,
+            pad: false,
         })
     );
     assert_eq!(
@@ -168,10 +170,27 @@ fn loop_repeats_and_live_playing_is_recorded() {
         Some(RecordedNote {
             beat: 0.5,
             pitch: 64,
-            velocity: 0
+            velocity: 0,
+            pad: false,
         })
     );
     assert_eq!(shared.live_notes(), 1);
+
+    // El pad 1 toca el primer sonido de la batería, aunque el teclado esté en los acordes.
+    send(Message::Pad {
+        index: 0,
+        pitch: 99,
+        velocity: 100,
+    });
+    engine.process(&mut block);
+    let hit = shared.recorded.pop().unwrap();
+    assert!(hit.pad);
+    let kit = {
+        let project = s.project();
+        let track = project.track("drums").unwrap();
+        project.instrument(&track.instrument_id).unwrap().pads()
+    };
+    assert_eq!(hit.pitch, kit[0]);
 }
 
 #[test]

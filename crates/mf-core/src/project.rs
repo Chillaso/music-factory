@@ -83,6 +83,20 @@ pub struct Instrument {
     pub zones: Vec<Zone>,
 }
 
+impl Instrument {
+    /// Notas de sus sonidos, de grave a agudo, si cada uno se dispara con una sola nota.
+    /// Vacío si es un instrumento de teclas.
+    pub fn pads(&self) -> Vec<u8> {
+        if self.zones.iter().any(|z| z.low != z.high) {
+            return vec![];
+        }
+        let mut notes: Vec<u8> = self.zones.iter().map(|z| z.low).collect();
+        notes.sort_unstable();
+        notes.dedup();
+        notes
+    }
+}
+
 /// Un trozo de audio y las notas MIDI que lo disparan.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

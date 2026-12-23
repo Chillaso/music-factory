@@ -25,9 +25,27 @@ aplicación de escritorio sin rehacer nada.
 
 ## Retraso al tocar
 
-El motor pide bloques de 256 muestras a 48 kHz: 5,3 ms por bloque. Ese es solo uno de los tramos; el
+El motor pide bloques de 512 muestras a 48 kHz: 10,7 ms por bloque. Ese es solo uno de los tramos; el
 teclado, el sistema y la tarjeta suman el resto. El total depende del equipo y no lo hemos medido aún
-con el Akai. Con `--buffer 128` el bloque baja a 2,7 ms.
+con el Akai. 
+Antes eran 256, pero dejaban mudos unos auriculares USB (Logitech Zone Vibe 125) para todo el sistema:
+PipeWire ajusta la tarjeta al bloque más pequeño que alguien pide, y esa se quedaba parada al
+abrirse. Con 512 y con 1024 suena.
+No bajes el valor por defecto sin probarlo con ellos recién abiertos, sin otro programa sonando.
+
+## Por dónde sale el sonido
+
+En Linux el motor pregunta a PipeWire (`pw-dump`) y mueve solo su propio sonido (`pw-metadata`), sin
+tocar la salida del sistema. La elegida se guarda en `ajustes.json`, junto a las canciones. En Windows
+se usa la del sistema.
+
+## El controlador
+
+`controller.rs` traduce lo que envía el Akai. Al conectar un MPK mini 3 le pregunta por su programa,
+solo para leerlo, y así sabe qué notas y qué ruedas usa; nunca se escribe en él. Otros teclados usan
+un reparto habitual: pads en el canal 10 desde la nota 36 y ruedas en los controles 70 a 77.
+
+Los giros suenan al momento, pero entran en el historial como un solo paso cuando la rueda se para.
 
 Las notas en directo empiezan en el siguiente bloque. Las de la canción caen en su muestra exacta.
 

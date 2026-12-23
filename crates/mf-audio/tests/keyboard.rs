@@ -45,6 +45,7 @@ fn a_keyboard_connects_by_itself_and_plays() {
         &mut library,
         live.output.rate,
         Some("chords"),
+        Some("drums"),
     )
     .unwrap();
     assert!(
@@ -56,7 +57,7 @@ fn a_keyboard_connects_by_itself_and_plays() {
 
     // Se enchufa con el programa ya en marcha.
     let mut keyboard = output.create_virtual(NAME).unwrap();
-    let connected = || live.midi_devices().iter().any(|d| d.contains(NAME));
+    let connected = || live.midi_devices().iter().any(|d| d.name.contains(NAME));
     wait_for("conexión", connected);
     keyboard.send(&[0x90, 60, 100]).unwrap();
     wait_for("la nota suena", || live.shared.voices() == 1);

@@ -38,6 +38,7 @@ Los campos con `?` son opcionales.
 - **`open_song`**: Abre una canción guardada (slug) o crea una nueva (new_name) con batería, bajo y teclas.
 - **`play_note`**: Pulsa o suelta una nota en directo para probar un sonido. No modifica la canción.
 - **`redo`**: Rehace el último cambio deshecho.
+- **`set_controller`**: Configura el controlador MIDI de la persona: qué mueve cada una de sus 8 ruedas y qué pista tocan los pads. Pregúntale antes de cambiarlo.
 - **`suggest_ideas`**: Propone ideas según la tonalidad y lo que ya hay, con una explicación y los comandos listos para edit_song. No cambia nada por sí sola.
 - **`transport`**: Controla la reproducción: play, stop, record, posición, metrónomo y qué pista toca el teclado MIDI. Suena por los altavoces de la persona.
 - **`undo`**: Deshace el último cambio, sea de la persona o de la IA.

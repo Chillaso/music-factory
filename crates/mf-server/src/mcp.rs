@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::Studio;
-use crate::studio::{ExportFormat, NoteRequest, SamplerRequest, TransportRequest};
+use crate::studio::{
+    ControllerRequest, ExportFormat, NoteRequest, SamplerRequest, TransportRequest,
+};
 
 /// La misma guía que leen las personas en `docs/`: así no puede quedarse atrás.
 const GUIDE: &str = include_str!("../../../docs/guia-agentes.md");
@@ -175,6 +177,16 @@ impl Tools {
     async fn transport(&self, Parameters(request): Parameters<TransportRequest>) -> ToolResult {
         self.run(move |s| Ok(json!({ "recorded": s.transport(request, Author::Ai)? })))
             .await
+    }
+
+    #[tool(
+        description = "Configura el controlador MIDI de la persona: qué mueve cada una de sus 8 ruedas y qué pista tocan los pads. Pregúntale antes de cambiarlo."
+    )]
+    async fn set_controller(
+        &self,
+        Parameters(request): Parameters<ControllerRequest>,
+    ) -> ToolResult {
+        self.run(move |s| s.set_controller(request)).await
     }
 
     #[tool(

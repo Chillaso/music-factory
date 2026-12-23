@@ -7,7 +7,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, Response, StatusCode};
 use http_body_util::BodyExt;
-use mf_audio::{Live, LiveOptions};
+use mf_audio::{Control, Live, LiveOptions, Message, Shared};
 use mf_server::{Studio, router};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -23,16 +23,20 @@ fn app() -> (TempDir, Router) {
 }
 
 fn start(dir: &TempDir) -> Router {
+    start_shared(dir).0
+}
+
+/// También devuelve la entrada del motor, para simular el controlador.
+fn start_shared(dir: &TempDir) -> (Router, Arc<Shared>) {
     let live = Live::start(LiveOptions {
         audio: false,
         midi: false,
         buffer: 256,
     })
     .unwrap();
-    router(
-        Arc::new(Studio::open(dir.path().into(), live).unwrap()),
-        vec![],
-    )
+    let shared = live.shared.clone();
+    let studio = Studio::open(dir.path().into(), live).unwrap();
+    (router(Arc::new(studio), vec![]), shared)
 }
 
 async fn raw(
@@ -255,6 +259,74 @@ async fn playing_live_records_a_clip() {
     // 200 ms a 90 BPM son 0,3 negras.
     let length = clip["notes"][0]["length"].as_f64().unwrap();
     assert!((0.2..0.6).contains(&length), "{length}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_controller_plays_pads_and_turns_knobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, shared) = start_shared(&dir);
+    let wait = |ms| tokio::time::sleep(Duration::from_millis(ms));
+    let volume = |song: &Value| song["project"]["tracks"][2]["volume_db"].as_f64().unwrap();
+    let before = state(&app).await;
+    let pads = before["pad_track_id"].as_str().unwrap().to_owned();
+    assert_eq!(before["knobs"][0], "volume");
+
+    // Un giro completo es un solo cambio, aunque lleguen muchos avisos.
+    for value in 60..=127 {
+        let knob = Control::Knob { index: 0, value };
+        assert!(shared.controls.push(knob).is_ok());
+    }
+    wait(200).await;
+    assert_eq!(state(&app).await["project"], before["project"]);
+    wait(700).await;
+    let turned = state(&app).await;
+    assert_eq!(
+        turned["revision"],
+        json!(before["revision"].as_u64().unwrap() + 1)
+    );
+    assert!((volume(&turned) - 6.0).abs() < 0.01, "{}", volume(&turned));
+
+    // Con el teclado en los acordes, los pads se graban en su propia pista.
+    ok(
+        &app,
+        "POST",
+        "/api/transport",
+        json!({ "action": "record" }),
+    )
+    .await;
+    wait(100).await;
+    for velocity in [100, 0] {
+        let (index, pitch) = (0, 36);
+        let pad = Message::Pad {
+            index,
+            pitch,
+            velocity,
+        };
+        assert!(shared.inbox.push(pad).is_ok());
+        wait(100).await;
+    }
+    ok(&app, "POST", "/api/transport", json!({ "action": "stop" })).await;
+    let song = state(&app).await;
+    let clips = |song: &Value, id: &str| {
+        let tracks = song["project"]["tracks"].as_array().unwrap();
+        let track = tracks.iter().find(|t| t["id"] == id).unwrap();
+        track["clips"].as_array().unwrap().len()
+    };
+    assert_eq!(clips(&song, &pads), clips(&before, &pads) + 1);
+    assert_eq!(clips(&song, "chords"), clips(&before, "chords"));
+
+    // Lo que mueve cada rueda se recuerda al volver a abrir.
+    let mut knobs = before["knobs"].clone();
+    knobs[7] = json!("tempo");
+    let request = json!({ "knobs": knobs });
+    ok(&app, "POST", "/api/controller", request).await;
+    let (failed, _) = tool(&app, "set_controller", json!({ "pad_track_id": "chords" })).await;
+    assert!(failed, "los acordes no son pads");
+    assert_eq!(state(&start(&dir)).await["knobs"][7], "tempo");
+
+    // Sin tarjeta de sonido no hay salidas que elegir.
+    let outputs = ok(&app, "GET", "/api/output", Value::Null).await;
+    assert_eq!(outputs["can_choose"], false);
 }
 
 #[tokio::test(flavor = "multi_thread")]

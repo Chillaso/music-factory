@@ -2,6 +2,7 @@
 //! y `mcp` son dos puertas finas a las mismas operaciones.
 
 mod api;
+mod knobs;
 mod mcp;
 mod studio;
 

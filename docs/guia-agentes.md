@@ -28,6 +28,12 @@ en su idioma, y presenta un término técnico solo cuando ayude.
 - Todo instrumento es un sampler: zonas de audio asignadas a notas.
 - La batería de partida usa 36 bombo, 38 caja, 39 palmas, 42 plato cerrado y 46 plato abierto.
 
+## El controlador de la persona
+
+`get_song` dice qué tiene conectado, qué pista tocan los pads (`pad_track_id`) y qué mueve cada rueda
+(`knobs`). Al crear un sampler de pads, los pads pasan a tocarlo. `set_controller` cambia el reparto:
+pregunta antes, porque la persona tiene ya memorizado el suyo.
+
 ## Ejemplo
 
 Poner el tempo a 85 y añadir un acorde de La menor en la pista `chords`:

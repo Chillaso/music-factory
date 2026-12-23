@@ -21,7 +21,8 @@ cargo run --release
 Eso arranca solo el motor. Para abrir también la pantalla, clona `music-factory-web` al lado de esta
 carpeta y ejecuta allí `npm start`: arranca los dos.
 
-Enchufa el Akai en cualquier momento: se conecta solo y toca la pista **Teclas**. Las canciones se
+Enchufa el Akai en cualquier momento: se conecta solo. Las teclas tocan la pista elegida; los pads, la
+batería o el último sampler de pads; y las ruedas, el volumen y otros ajustes que eliges en la web. Las canciones se
 guardan en `MusicFactory`, dentro de tu carpeta personal.
 
 ## Conectar una IA
@@ -53,7 +54,7 @@ Si abres Claude Code dentro de esta carpeta no hace falta: ya lee `.mcp.json`. P
 | Opción | Para qué |
 | --- | --- |
 | `--projects <carpeta>` | Guardar las canciones en otro sitio |
-| `--buffer 128` | Menos retraso al tocar. Si se oyen cortes, vuelve a 256 o sube a 512 |
+| `--buffer 1024` | Quita cortes, con algo más de retraso al tocar. Lo normal es 512; por debajo, hay auriculares USB que se quedan mudos |
 | `--port 8000` | Usar otro puerto |
 | `--allow-origin <url>` | Permitir una web que no esté en localhost |
 | `--no-audio`, `--no-midi` | Arrancar sin tarjeta de sonido o sin teclados |

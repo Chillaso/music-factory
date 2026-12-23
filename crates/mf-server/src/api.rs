@@ -14,7 +14,9 @@ use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::Studio;
-use crate::studio::{ExportFormat, NoteRequest, SamplerRequest, TransportRequest};
+use crate::studio::{
+    ControllerRequest, ExportFormat, NoteRequest, OutputRequest, SamplerRequest, TransportRequest,
+};
 
 const MAX_UPLOAD: usize = 200 * 1024 * 1024;
 
@@ -39,6 +41,8 @@ pub fn router(studio: Arc<Studio>, origins: Vec<String>) -> Router {
         .route("/api/samplers", post(sampler))
         .route("/api/transport", post(transport))
         .route("/api/notes", post(note))
+        .route("/api/controller", post(controller))
+        .route("/api/output", get(outputs).post(output))
         .route("/api/export", post(export))
         .route("/api/files/{*path}", get(file))
         .route("/ws", get(websocket))
@@ -227,6 +231,18 @@ async fn transport(State(studio): App, Json(request): Json<TransportRequest>) ->
         Ok(json!({ "recorded": s.transport(request, Author::Human)? }))
     })
     .await
+}
+
+async fn controller(State(studio): App, Json(request): Json<ControllerRequest>) -> Reply {
+    run(studio, move |s| s.set_controller(request)).await
+}
+
+async fn outputs(State(studio): App) -> Reply {
+    run(studio, |s| Ok(s.outputs())).await
+}
+
+async fn output(State(studio): App, Json(request): Json<OutputRequest>) -> Reply {
+    run(studio, move |s| s.set_output(request)).await
 }
 
 async fn note(State(studio): App, Json(request): Json<NoteRequest>) -> Reply {

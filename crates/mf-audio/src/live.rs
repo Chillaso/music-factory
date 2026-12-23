@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, SupportedBufferSize};
-use midir::{MidiInput, MidiInputConnection};
+use midir::{MidiInput, MidiInputConnection, MidiOutput};
 
-use crate::{Engine, Message, Shared};
+use crate::controller::{QUERY, is_mpk_mini_3};
+use crate::{Engine, Layout, Shared};
 
 const MIDI_CLIENT: &str = "Music Factory";
 const MAX_BLOCK: usize = 1024;
@@ -32,11 +33,21 @@ pub struct Output {
     pub rate: u32,
 }
 
+/// Un controlador conectado y lo que se sabe de él.
+#[derive(Debug, Clone)]
+pub struct Device {
+    pub name: String,
+    pub layout: Layout,
+}
+
 /// Motor en marcha. Al soltarlo se cierran el audio y el MIDI.
 pub struct Live {
     pub shared: Arc<Shared>,
     pub output: Output,
-    midi: Arc<Mutex<Vec<String>>>,
+    /// `false` si se arrancó sin tarjeta de sonido.
+    pub audio: bool,
+    midi: Arc<Mutex<Vec<Device>>>,
+    reload: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
 }
 
@@ -50,21 +61,30 @@ impl Live {
             start_clock(shared.clone(), running.clone())
         };
         let midi = Arc::new(Mutex::new(vec![]));
+        let reload = Arc::new(AtomicBool::new(false));
         if options.midi {
-            let (shared, running, names) = (shared.clone(), running.clone(), midi.clone());
-            thread::spawn(move || watch_midi(&shared, &running, &names));
+            let (shared, running, devices) = (shared.clone(), running.clone(), midi.clone());
+            let reload = reload.clone();
+            thread::spawn(move || watch_midi(&shared, &running, &reload, &devices));
         }
         Ok(Self {
             shared,
             output,
+            audio: options.audio,
             midi,
+            reload,
             running,
         })
     }
 
     /// Teclados conectados ahora mismo.
-    pub fn midi_devices(&self) -> Vec<String> {
+    pub fn midi_devices(&self) -> Vec<Device> {
         self.midi.lock().expect("lista MIDI").clone()
+    }
+
+    /// Vuelve a preguntar a los controladores qué programa usan.
+    pub fn reload_midi(&self) {
+        self.reload.store(true, Relaxed);
     }
 }
 
@@ -193,24 +213,46 @@ fn is_keyboard(name: &str) -> bool {
         .any(|system| name.contains(system))
 }
 
+type Connection = (MidiInputConnection<()>, Arc<Mutex<Layout>>);
+
 /// Conecta cualquier teclado que aparezca y olvida los que se desenchufan.
-fn watch_midi(shared: &Arc<Shared>, running: &AtomicBool, names: &Mutex<Vec<String>>) {
-    let mut connected: HashMap<String, MidiInputConnection<()>> = HashMap::new();
+fn watch_midi(
+    shared: &Arc<Shared>,
+    running: &AtomicBool,
+    reload: &AtomicBool,
+    devices: &Mutex<Vec<Device>>,
+) {
+    let mut connected: HashMap<String, Connection> = HashMap::new();
     while running.load(Relaxed) {
         match midi_inputs() {
             Ok(present) => {
+                let reload = reload.swap(false, Relaxed);
                 connected.retain(|name, _| present.contains(name));
                 for name in &present {
-                    if !connected.contains_key(name) {
+                    let new = !connected.contains_key(name);
+                    if new {
                         match connect(name, shared.clone()) {
                             Ok(connection) => drop(connected.insert(name.clone(), connection)),
                             Err(e) => eprintln!("MIDI: no puedo abrir '{name}': {e}"),
                         }
                     }
+                    // La respuesta llega por la entrada, que ya está escuchando.
+                    if (new || reload)
+                        && is_mpk_mini_3(name)
+                        && let Err(e) = ask_program(name)
+                    {
+                        eprintln!("MIDI: no puedo leer el programa de '{name}': {e}");
+                    }
                 }
-                let mut list: Vec<_> = connected.keys().cloned().collect();
-                list.sort();
-                *names.lock().expect("lista MIDI") = list;
+                let mut list: Vec<_> = connected
+                    .iter()
+                    .map(|(name, (_, layout))| Device {
+                        name: name.clone(),
+                        layout: layout.lock().expect("reparto MIDI").clone(),
+                    })
+                    .collect();
+                list.sort_by(|a, b| a.name.cmp(&b.name));
+                *devices.lock().expect("lista MIDI") = list;
             }
             Err(e) => {
                 eprintln!("MIDI no disponible: {e}");
@@ -221,45 +263,53 @@ fn watch_midi(shared: &Arc<Shared>, running: &AtomicBool, names: &Mutex<Vec<Stri
     }
 }
 
-fn connect(name: &str, shared: Arc<Shared>) -> Result<MidiInputConnection<()>> {
+fn connect(name: &str, shared: Arc<Shared>) -> Result<Connection> {
     let input = MidiInput::new(MIDI_CLIENT)?;
     let ports = input.ports();
     let port = ports
         .iter()
         .find(|p| input.port_name(p).is_ok_and(|n| n == name));
     let port = port.context("se ha desconectado")?;
+    let layout = Arc::new(Mutex::new(Layout::default()));
+    let known = layout.clone();
     let on_message = move |_: u64, bytes: &[u8], _: &mut ()| {
-        if let Some((pitch, velocity)) = parse_note(bytes) {
-            let _ = shared.inbox.push(Message::Note {
-                track: None,
-                pitch,
-                velocity,
-            });
+        let mut layout = known.lock().expect("reparto MIDI");
+        if let Some(read) = Layout::parse(bytes) {
+            *layout = read;
+            return;
+        }
+        let (message, control) = layout.read(bytes);
+        if let Some(message) = message {
+            let _ = shared.inbox.push(message);
+        }
+        if let Some(control) = control {
+            let _ = shared.controls.push(control);
         }
     };
-    input
+    let connection = input
         .connect(port, "entrada", on_message, ())
-        .map_err(|e| anyhow::anyhow!("{e}"))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok((connection, layout))
 }
 
-/// Nota y fuerza; fuerza 0 es soltar la tecla. Otros mensajes MIDI se ignoran por ahora.
-fn parse_note(bytes: &[u8]) -> Option<(u8, u8)> {
-    match *bytes {
-        [status, pitch, velocity] if status & 0xF0 == 0x90 => Some((pitch & 0x7F, velocity & 0x7F)),
-        [status, pitch, _] if status & 0xF0 == 0x80 => Some((pitch & 0x7F, 0)),
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_note;
-
-    #[test]
-    fn note_on_with_zero_velocity_is_a_release() {
-        assert_eq!(parse_note(&[0x90, 60, 100]), Some((60, 100)));
-        assert_eq!(parse_note(&[0x99, 36, 0]), Some((36, 0)));
-        assert_eq!(parse_note(&[0x80, 60, 64]), Some((60, 0)));
-        assert_eq!(parse_note(&[0xB0, 1, 64]), None);
-    }
+fn ask_program(name: &str) -> Result<()> {
+    let output = MidiOutput::new(MIDI_CLIENT)?;
+    let ports = output.ports();
+    let named = |exact: bool| {
+        ports.iter().find(|p| {
+            output
+                .port_name(p)
+                .is_ok_and(|n| if exact { n == name } else { is_mpk_mini_3(&n) })
+        })
+    };
+    // En Windows la entrada y la salida pueden llamarse distinto.
+    let port = named(true).or_else(|| named(false));
+    let port = port.context("no tiene salida")?;
+    let mut connection = output
+        .connect(port, "consulta")
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    connection.send(&QUERY)?;
+    // Cerrar enseguida puede perder el mensaje por el camino.
+    thread::sleep(Duration::from_millis(100));
+    Ok(())
 }

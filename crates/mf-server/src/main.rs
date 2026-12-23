@@ -15,8 +15,9 @@ struct Args {
     /// Carpeta de canciones [por defecto: MusicFactory en tu carpeta personal]
     #[arg(long)]
     projects: Option<PathBuf>,
-    /// Bloque de audio en frames. Bájalo para menos retraso; súbelo si hay cortes.
-    #[arg(long, default_value_t = 256)]
+    /// Bloque de audio en frames. Bajarlo quita retraso, pero hay auriculares USB que dejan de
+    /// sonar en todo el sistema si se les piden bloques pequeños.
+    #[arg(long, default_value_t = 512)]
     buffer: u32,
     /// Origen web permitido además de localhost, por ejemplo https://mi-web.example
     #[arg(long)]
