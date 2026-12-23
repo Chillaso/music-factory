@@ -45,6 +45,9 @@ se usa la del sistema.
 solo para leerlo, y así sabe qué notas y qué ruedas usa; nunca se escribe en él. Otros teclados usan
 un reparto habitual: pads en el canal 10 desde la nota 36 y ruedas en los controles 70 a 77.
 
+Teclas y pads entran a la fuerza máxima (127), se toquen como se toquen, y así se graban también. Con
+`full_velocity` en `false` cuenta la fuerza: el volumen va con su cuadrado, y a media fuerza baja 12 dB.
+
 Los giros suenan al momento, pero entran en el historial como un solo paso cuando la rueda se para.
 
 Las notas en directo empiezan en el siguiente bloque. Las de la canción caen en su muestra exacta.

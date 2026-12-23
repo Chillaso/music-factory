@@ -85,8 +85,13 @@ impl Layout {
         })
     }
 
-    /// Traduce un mensaje MIDI a una orden para el motor y al gesto que la causó.
-    pub(crate) fn read(&self, bytes: &[u8]) -> (Option<Message>, Option<Control>) {
+    /// Traduce un mensaje MIDI a una orden para el motor y al gesto que la causó. Con
+    /// `full_velocity`, toda pulsación cuenta como la más fuerte.
+    pub(crate) fn read(
+        &self,
+        bytes: &[u8],
+        full_velocity: bool,
+    ) -> (Option<Message>, Option<Control>) {
         let [status, data @ ..] = bytes else {
             return (None, None);
         };
@@ -94,7 +99,13 @@ impl Layout {
         match (kind, data) {
             (0x80 | 0x90, &[pitch, velocity]) => {
                 let pitch = pitch & 0x7F;
-                let velocity = if kind == 0x90 { velocity & 0x7F } else { 0 };
+                let velocity = match velocity & 0x7F {
+                    _ if kind == 0x80 => 0,
+                    // En MIDI, pulsar con fuerza 0 es soltar.
+                    0 => 0,
+                    _ if full_velocity => 127,
+                    velocity => velocity,
+                };
                 let pad = self.pads.iter().position(|p| *p == pitch);
                 match pad.filter(|_| self.pad_channel == Some(channel)) {
                     Some(index) => {
@@ -164,7 +175,7 @@ mod tests {
     fn the_first_pad_is_the_first_whatever_note_it_sends() {
         let layout = Layout::parse(&reply()).unwrap();
         assert_eq!(layout.program.as_deref(), Some("FLStudio20"));
-        let pad = |bytes: &[u8]| layout.read(bytes).1;
+        let pad = |bytes: &[u8]| layout.read(bytes, false).1;
         let on = |index, velocity| Some(Control::Pad { index, velocity });
         assert_eq!(pad(&[0x99, 37, 100]), on(0, 100));
         assert_eq!(pad(&[0x99, 36, 100]), on(1, 100));
@@ -178,18 +189,34 @@ mod tests {
     }
 
     #[test]
+    fn full_velocity_only_changes_presses() {
+        let force = |bytes: &[u8]| match Layout::default().read(bytes, true) {
+            (Some(Message::Note { velocity: v, .. }), Some(Control::Key { velocity, .. }))
+            | (Some(Message::Pad { velocity: v, .. }), Some(Control::Pad { velocity, .. })) => {
+                assert_eq!(v, velocity);
+                v
+            }
+            _ => panic!("no es una pulsación"),
+        };
+        assert_eq!(force(&[0x90, 60, 12]), 127);
+        assert_eq!(force(&[0x99, 36, 12]), 127);
+        assert_eq!(force(&[0x90, 60, 0]), 0);
+        assert_eq!(force(&[0x80, 60, 64]), 0);
+    }
+
+    #[test]
     fn knobs_joystick_and_pedal() {
         let layout = Layout::parse(&reply()).unwrap();
         let knob = Control::Knob { index: 2, value: 9 };
-        assert_eq!(layout.read(&[0xB0, 72, 9]).1, Some(knob));
-        assert_eq!(layout.read(&[0xB0, 77, 9]).1, None, "rueda relativa");
-        let bend = |low, high| match layout.read(&[0xE0, low, high]).0 {
+        assert_eq!(layout.read(&[0xB0, 72, 9], false).1, Some(knob));
+        assert_eq!(layout.read(&[0xB0, 77, 9], false).1, None, "rueda relativa");
+        let bend = |low, high| match layout.read(&[0xE0, low, high], false).0 {
             Some(Message::Bend(value)) => value,
             _ => panic!("no es el mando"),
         };
         assert_eq!((bend(0, 64), bend(0, 0)), (0.0, -2.0));
         assert!((bend(127, 127) - 2.0).abs() < 0.001);
-        let pedal = layout.read(&[0xB0, 64, 127]).0;
+        let pedal = layout.read(&[0xB0, 64, 127], false).0;
         assert!(matches!(pedal, Some(Message::Sustain(true))));
     }
 
@@ -198,7 +225,7 @@ mod tests {
         assert_eq!(Layout::parse(&reply()[..100]), None);
         assert_eq!(Layout::parse(&[0xF0, 0xF7]), None);
         for bytes in [&[][..], &[0x90], &[0xD9, 40], &[0xF8]] {
-            let (message, control) = Layout::default().read(bytes);
+            let (message, control) = Layout::default().read(bytes, false);
             assert!(message.is_none() && control.is_none());
         }
     }

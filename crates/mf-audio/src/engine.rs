@@ -70,6 +70,8 @@ pub struct Shared {
     pub recorded: ArrayQueue<RecordedNote>,
     /// Gestos en el controlador, para la pantalla y las ruedas.
     pub controls: ArrayQueue<Control>,
+    /// El controlador suena y se graba siempre a la fuerza máxima, se toque como se toque.
+    pub full_velocity: AtomicBool,
     retired: ArrayQueue<Retired>,
     playing: AtomicBool,
     beat: AtomicU64,
@@ -91,6 +93,7 @@ impl Default for Shared {
             inbox: ArrayQueue::new(1024),
             recorded: ArrayQueue::new(8192),
             controls: ArrayQueue::new(1024),
+            full_velocity: AtomicBool::new(true),
             retired: ArrayQueue::new(1024),
             playing: AtomicBool::new(false),
             beat: AtomicU64::new(0),

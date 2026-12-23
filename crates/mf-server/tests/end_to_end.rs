@@ -320,11 +320,14 @@ async fn the_controller_plays_pads_and_turns_knobs() {
     // Lo que mueve cada rueda se recuerda al volver a abrir.
     let mut knobs = before["knobs"].clone();
     knobs[7] = json!("tempo");
-    let request = json!({ "knobs": knobs });
+    assert_eq!(before["full_velocity"], true);
+    let request = json!({ "knobs": knobs, "full_velocity": false });
     ok(&app, "POST", "/api/controller", request).await;
     let (failed, _) = tool(&app, "set_controller", json!({ "pad_track_id": "chords" })).await;
     assert!(failed, "los acordes no son pads");
-    assert_eq!(state(&start(&dir)).await["knobs"][7], "tempo");
+    let reopened = state(&start(&dir)).await;
+    assert_eq!(reopened["knobs"][7], "tempo");
+    assert_eq!(reopened["full_velocity"], false);
 
     // Sin tarjeta de sonido no hay salidas que elegir.
     let outputs = ok(&app, "GET", "/api/output", Value::Null).await;

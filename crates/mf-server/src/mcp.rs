@@ -231,7 +231,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Configura el controlador MIDI de la persona: qué mueve cada una de sus 8 ruedas y qué pista tocan los pads. Pregúntale antes de cambiarlo."
+        description = "Configura el controlador MIDI de la persona: qué mueve cada una de sus 8 ruedas, qué pista tocan los pads y si suena siempre al máximo o según la fuerza. Pregúntale antes de cambiarlo."
     )]
     async fn set_controller(
         &self,

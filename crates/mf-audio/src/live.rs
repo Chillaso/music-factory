@@ -278,7 +278,7 @@ fn connect(name: &str, shared: Arc<Shared>) -> Result<Connection> {
             *layout = read;
             return;
         }
-        let (message, control) = layout.read(bytes);
+        let (message, control) = layout.read(bytes, shared.full_velocity.load(Relaxed));
         if let Some(message) = message {
             let _ = shared.inbox.push(message);
         }

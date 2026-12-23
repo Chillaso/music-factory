@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -40,6 +41,7 @@ pub struct Studio {
 #[serde(default)]
 pub(crate) struct Settings {
     knobs: [KnobTarget; KNOBS],
+    full_velocity: bool,
     /// Salida de sonido elegida. Sin ella se usa la del sistema.
     output: Option<ChosenOutput>,
     /// Carpeta de canciones elegida. Sin ella se usa la de arranque.
@@ -68,6 +70,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             knobs: DEFAULT_KNOBS,
+            full_velocity: true,
             output: None,
             folder: None,
             recent_folders: vec![],
@@ -199,6 +202,8 @@ pub struct State {
     pub controller_program: Option<String>,
     /// Qué mueve cada rueda, de la 1 a la 8.
     pub knobs: [KnobTarget; KNOBS],
+    /// Teclas y pads suenan siempre al máximo. Si es `false`, según la fuerza.
+    pub full_velocity: bool,
     pub audio_output: String,
     pub sample_rate: u32,
     pub transport: Transport,
@@ -238,6 +243,9 @@ pub struct ControllerRequest {
     pub knobs: Option<[KnobTarget; KNOBS]>,
     /// Pista que tocan los pads. Cada pad toca un sonido, en orden de nota.
     pub pad_track_id: Option<String>,
+    /// `true`: teclas y pads suenan y se graban siempre a la fuerza máxima. `false`: según lo
+    /// fuerte que se toquen.
+    pub full_velocity: Option<bool>,
     /// Vuelve a leer el programa del controlador, por si se ha cambiado en él.
     pub reload: bool,
 }
@@ -323,6 +331,9 @@ impl Studio {
         {
             thread::spawn(move || restore_output(&output));
         }
+        live.shared
+            .full_velocity
+            .store(settings.full_velocity, Relaxed);
         let studio = Self {
             home,
             fixed,
@@ -445,6 +456,7 @@ impl Studio {
             controller_program: devices.iter().find_map(|d| d.layout.program.clone()),
             midi_devices: devices.into_iter().map(|d| d.name).collect(),
             knobs: self.settings.lock().expect("ajustes").knobs,
+            full_velocity: self.live.shared.full_velocity.load(Relaxed),
             audio_output: self.live.output.device.clone(),
             sample_rate: self.live.output.rate,
             transport: self.transport.lock().expect("transporte").clone(),
@@ -688,6 +700,10 @@ impl Studio {
         }
         if let Some(knobs) = request.knobs {
             self.change_settings(|s| s.knobs = knobs)?;
+        }
+        if let Some(full) = request.full_velocity {
+            self.change_settings(|s| s.full_velocity = full)?;
+            self.live.shared.full_velocity.store(full, Relaxed);
         }
         if request.reload {
             self.live.reload_midi();

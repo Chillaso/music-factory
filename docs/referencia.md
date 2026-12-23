@@ -44,7 +44,7 @@ Los campos con `?` son opcionales.
 - **`redo`**: Rehace el último cambio deshecho.
 - **`rename_song`**: Cambia el nombre de una canción, esté abierta o no. Su carpeta y su slug no cambian.
 - **`restore_song`**: Recupera una canción de la papelera, sin abrirla.
-- **`set_controller`**: Configura el controlador MIDI de la persona: qué mueve cada una de sus 8 ruedas y qué pista tocan los pads. Pregúntale antes de cambiarlo.
+- **`set_controller`**: Configura el controlador MIDI de la persona: qué mueve cada una de sus 8 ruedas, qué pista tocan los pads y si suena siempre al máximo o según la fuerza. Pregúntale antes de cambiarlo.
 - **`set_folder`**: Cambia la carpeta donde se guardan las canciones. Las que ya hay se quedan donde están; con copy_songs se copian también a la nueva. Pregunta antes a la persona.
 - **`show_folder`**: Abre en la pantalla de la persona la carpeta de una canción, con sus samples y exportaciones, o la de todas.
 - **`suggest_ideas`**: Propone ideas según la tonalidad y lo que ya hay, con una explicación y los comandos listos para edit_song. No cambia nada por sí sola.

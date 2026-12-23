@@ -14,7 +14,7 @@ devuelven `{ "error": "..." }` con 400, 404 (no existe) o 409 (la revisión ya n
 | `PUT /api/samples/{nombre}` | bytes del audio | Importa un sample. Devuelve `{ path }` |
 | `POST /api/samplers` | `{ name, files, mode? }` | Crea instrumento y pista con samples importados |
 | `POST /api/transport` | `{ action?, beat?, metronome?, live_track_id? }` | `play`, `stop`, `record`... |
-| `POST /api/controller` | `{ knobs?, pad_track_id?, reload? }` | Qué mueve cada una de las 8 ruedas y qué pista tocan los pads |
+| `POST /api/controller` | `{ knobs?, pad_track_id?, full_velocity?, reload? }` | Qué mueve cada una de las 8 ruedas, qué pista tocan los pads y si se toca siempre al máximo |
 | `GET /api/output` | | Salidas de sonido: `can_choose`, `current`, `list` y `chosen` |
 | `POST /api/output` | `{ id? }` | Cambia de salida (`null`: la del sistema) y toca tres notas de prueba. Sin `id`, solo la prueba |
 | `POST /api/notes` | `{ pitch, velocity, track_id? }` | Pulsa (o suelta, con `velocity` 0) una nota |

@@ -2,6 +2,7 @@
 //! Windows no permite puertos virtuales, y sin servicio MIDI (CI) la prueba se salta.
 #![cfg(unix)]
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,21 @@ fn a_keyboard_connects_by_itself_and_plays() {
     assert!(live.shared.take_peak() > 0.0);
     keyboard.send(&[0x80, 60, 0]).unwrap();
     wait_for("la nota se apaga", || live.shared.voices() == 0);
+
+    // Un toque flojo suena tan fuerte como uno a tope, salvo que se pida lo contrario.
+    let mut loudness = |force: u8, full: bool| {
+        live.shared.full_velocity.store(full, Relaxed);
+        live.shared.take_peak();
+        keyboard.send(&[0x90, 60, force]).unwrap();
+        wait_for("la nota suena", || live.shared.voices() == 1);
+        sleep(Duration::from_millis(150));
+        keyboard.send(&[0x80, 60, 0]).unwrap();
+        wait_for("la nota se apaga", || live.shared.voices() == 0);
+        live.shared.take_peak()
+    };
+    let (hard, soft, by_force) = (loudness(127, true), loudness(30, true), loudness(30, false));
+    assert!((soft / hard - 1.0).abs() < 0.1, "{soft} y {hard}");
+    assert!(by_force < hard * 0.2, "{by_force} y {hard}");
 
     drop(keyboard);
     wait_for("desconexión", || !connected());

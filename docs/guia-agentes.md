@@ -49,6 +49,9 @@ papelera. Todo se guarda solo al editar.
 (`knobs`). Al crear un sampler de pads, los pads pasan a tocarlo. `set_controller` cambia el reparto:
 pregunta antes, porque la persona tiene ya memorizado el suyo.
 
+Con `full_velocity` (lo normal) todo lo que graba queda a 127. Si suena mecánico, varía tú la fuerza de
+algunas notas o propón desactivarlo.
+
 ## Ejemplo
 
 Poner el tempo a 85 y añadir un acorde de La menor en la pista `chords`:
