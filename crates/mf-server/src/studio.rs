@@ -546,7 +546,7 @@ impl Studio {
     // --- Archivos ---
 
     pub fn export(&self, format: ExportFormat) -> Result<Exported> {
-        let (project, slug, revision, folder, program) = {
+        let (project, slug, folder, program) = {
             let mut inner = self.lock();
             let project = inner.session.project().clone();
             let program = match format {
@@ -554,16 +554,16 @@ impl Studio {
                 ExportFormat::Midi => None,
             };
             let folder = self.folder(&inner);
-            (
-                project,
-                inner.slug.clone(),
-                inner.session.revision(),
-                folder,
-                program,
-            )
+            (project, inner.slug.clone(), folder, program)
         };
         std::fs::create_dir_all(folder.join("exports"))?;
-        let file = |extension: &str| format!("exports/{slug}-{revision}.{extension}");
+        // Nunca se pisa una exportación anterior.
+        let file = |extension: &str| {
+            (1..)
+                .map(|n| format!("exports/{slug}-{n}.{extension}"))
+                .find(|path| !folder.join(path).exists())
+                .expect("siempre queda un nombre libre")
+        };
         let (path, peak) = match program {
             Some(program) => {
                 let rendered = mf_audio::render(program)?;

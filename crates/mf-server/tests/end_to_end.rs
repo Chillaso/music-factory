@@ -287,6 +287,12 @@ async fn exports_and_projects() {
         assert_eq!((status, &bytes[..4]), (StatusCode::OK, &magic[..]));
     }
 
+    let again = ok(&app, "POST", "/api/export", json!({ "format": "midi" })).await;
+    assert_eq!(
+        again["path"], "exports/mi-primera-cancion-2.mid",
+        "no pisa la anterior"
+    );
+
     let created = ok(&app, "POST", "/api/projects", json!({ "name": "Otra" })).await;
     assert_eq!(created["slug"], "otra");
     let song = ok(
